@@ -1,16 +1,20 @@
-// Houdini Bowling: the rules of the stage. Pure JS, no rendering; runs in the browser and in Node.
+// Houdini Bowling: the rules. Pure JS, no rendering; runs in the browser and in Node.
 //
-// The stage is a set of unit blocks on an integer grid (y is up). The camera is orthographic and
-// isometric and sits in one of four corners (VIEWS). Along its line of sight (sx, 1, sz) the
-// points p and p + k*(sx, 1, sz) land on the same pixel, so two ledges far apart can look joined.
+// The world is a set of unit blocks on an integer grid (y is up). The camera is orthographic and
+// isometric and sits in one of four corners (VIEWS). Along its line of sight (sx, 1, sz) the points
+// p and p + k*(sx, 1, sz) land on the same pixel, so platforms far apart can look connected.
 //
-//   Solid ground always holds. Where the lane runs out, a ledge that LOOKS joined to it from the
-//   current view is joined (an "illusion bridge"). Otherwise the ball drops straight down, and
-//   into the void if nothing is below.
+// What you see is what you get, but only while the ball is on the ground:
+//   - Solid ground holds, and a real wall bounces the ball back.
+//   - Where a platform ends, a top face that looks joined to it is joined (a bridge), and a block
+//     that looks like it stands at the edge is a wall (the ball bounces back). Otherwise the ball
+//     drops straight down, or falls into the void.
+//   - If a nearer platform covers the spot the ball sits on, the ball is on that platform (a lift).
+//     This happens while the ball rolls and when the view changes, even before the ball is rolled.
 //
 // Visibility is exact: on the isometric triangle lattice every block covers six screen triangles
 // (top face, +x face, +z face). Painting blocks back to front leaves the face that is really
-// visible in each triangle, which is what the bridge rule reads.
+// visible in each triangle, which is what every rule reads.
 
 export const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]]; // +x, +z, -x, -z
 export const DIR_NAMES = ['+x', '+z', '-x', '-z'];
@@ -53,19 +57,8 @@ export const FACE_TOP = 0, FACE_X = 1, FACE_Z = 2;
 const tri = (a, b, t) => ((a + 4096) * 8192 + (b + 4096)) * 2 + t;
 const cellKey = (x, y, z) => ((x + 512) * 1024 + (y + 512)) * 1024 + (z + 512);
 
-// Bumper kinds: 'a' is the diagonal x = z (turns +x into +z), 'b' is x + z = 1 (turns +x into -z).
-export function bumperTurn(kind, d) {
-  const [dx, dz] = DIRS[d];
-  const [nx, nz] = kind === 'a' ? [dz, dx] : [-dz, -dx];
-  return DIRS.findIndex(([x, z]) => x === nx && z === nz);
-}
-export function bumperKind(fromDir, toDir) {
-  for (const k of ['a', 'b']) if (bumperTurn(k, dirIndex(fromDir)) === dirIndex(toDir)) return k;
-  throw new Error(`A bumper cannot turn ${fromDir} into ${toDir}`);
-}
-
 export class World {
-  /** @param {object} level  data made by levels.js: blocks, start, pins, bumpers, hats, view */
+  /** @param {object} level  data made by levels.js: blocks, start {pos, dir}, pin, view */
   constructor(level) {
     this.level = level;
     this.blocks = level.blocks.map(([x, y, z], i) => ({ x, y, z, i }));
@@ -76,28 +69,15 @@ export class World {
       this.index.set(k, b.i);
     }
     this.minY = Math.min(...this.blocks.map((b) => b.y));
-    const used = new Set();
     const tile = (pos, what) => {
       const i = this.at(...pos);
-      if (i < 0) throw new Error(`${level.name}: ${what} at ${pos} has no block under it`);
-      if (!this.freeTop(i)) throw new Error(`${level.name}: ${what} at ${pos} is covered`);
-      if (used.has(i)) throw new Error(`${level.name}: two things on the tile at ${pos}`);
-      used.add(i);
+      if (i < 0) throw new Error(`${level.name}: the ${what} at ${pos} has no block under it`);
+      if (!this.freeTop(i)) throw new Error(`${level.name}: the ${what} at ${pos} is covered`);
       return i;
     };
     this.start = { block: tile(level.start.pos, 'start'), dir: dirIndex(level.start.dir) };
-    this.decks = level.pins.map((p) => ({ block: tile(p.pos, 'pins'), count: p.count, face: p.face ?? level.start.dir }));
-    this.deckAt = new Map(this.decks.map((d, i) => [d.block, i]));
-    this.bumperAt = new Map((level.bumpers || []).map((b) => [tile(b.pos, 'bumper'), b.kind]));
-    this.hatAt = new Map();
-    this.hats = level.hats || [];
-    for (const [a, b] of this.hats) {
-      const ia = tile(a, 'hat'), ib = tile(b, 'hat');
-      this.hatAt.set(ia, ib);
-      this.hatAt.set(ib, ia);
-    }
-    this.totalPins = this.decks.reduce((s, d) => s + d.count, 0);
-    this.fullMask = (1 << this.decks.length) - 1;
+    this.goal = level.pin ? tile(level.pin, 'pin') : -1;
+    if (this.goal === this.start.block) throw new Error(`${level.name}: the pin is on the start tile`);
     this._vis = [];
   }
 
@@ -126,39 +106,67 @@ export class World {
     return (this._vis[v] = map);
   }
 
-  /** The block that looks joined to block i's edge in direction d from view v, or -1. */
-  bridgeTarget(i, d, v) {
+  /**
+   * The screen triangles that matter for a ball on block i moving in direction d in view v: the
+   * rear and front halves of the top face (split at the middle of the tile), and the triangle just
+   * past the front edge.
+   */
+  tris(i, d, v) {
     const b = this.blocks[i];
     const [x, y, z] = canonCell(v, b.x, b.y, b.z);
     const [dx, dz] = canonDir(v, ...DIRS[d]);
     const a0 = x - y - 1, b0 = z - y - 1; // the top face's lattice cell
-    let cur, next;
-    if (dx === 1) { cur = tri(a0, b0, 0); next = tri(a0 + 1, b0, 1); }
-    else if (dx === -1) { cur = tri(a0, b0, 1); next = tri(a0 - 1, b0, 0); }
-    else if (dz === 1) { cur = tri(a0, b0, 1); next = tri(a0, b0 + 1, 0); }
-    else { cur = tri(a0, b0, 0); next = tri(a0, b0 - 1, 1); }
-    const vis = this.visibility(v);
-    const c = vis.get(cur), n = vis.get(next);
-    if (c === undefined || n === undefined) return -1;
-    if (c !== i * 4 + FACE_TOP) return -1; // our own edge must be in sight
-    if ((n & 3) !== FACE_TOP || n >> 2 === i) return -1;
-    return n >> 2;
+    const f = dx === 1 || dz === -1 ? 0 : 1;
+    let next;
+    if (dx === 1) next = tri(a0 + 1, b0, 1);
+    else if (dx === -1) next = tri(a0 - 1, b0, 0);
+    else if (dz === 1) next = tri(a0, b0 + 1, 0);
+    else next = tri(a0, b0 - 1, 1);
+    // moving away from the camera, a face standing past the edge faces the ball like a wall
+    const away = dx === -1 || dz === -1;
+    return { rear: tri(a0, b0, 1 - f), front: tri(a0, b0, f), next, away, wallFace: dx !== 0 ? FACE_X : FACE_Z };
   }
 
   /**
-   * What happens when the ball, on block i moving in direction d, reaches the tile edge
-   * while the camera is in view v.
-   * @returns {{kind:'roll'|'bridge'|'drop', to:number} | {kind:'wall'|'fall'}}
+   * The ball sits on block i, in the rear (half = 0) or front (half = 1) of the tile. If a nearer
+   * top face covers that spot in view v, returns that block (the ball is now on it); otherwise -1.
+   */
+  liftTarget(i, d, half, v) {
+    const t = this.tris(i, d, v);
+    const o = this.visibility(v).get(half ? t.front : t.rear);
+    if (o === undefined || (o & 3) !== FACE_TOP) return -1;
+    const j = o >> 2;
+    return j === i ? -1 : j;
+  }
+
+  /** What the camera shows just past the front edge of block i (moving in d) in view v. */
+  edgeLook(i, d, v) {
+    const t = this.tris(i, d, v);
+    const vis = this.visibility(v);
+    if (vis.get(t.front) !== i * 4 + FACE_TOP) return { kind: 'hidden' }; // our own edge must be in sight
+    const n = vis.get(t.next);
+    if (n === undefined) return { kind: 'open' };
+    const j = n >> 2, face = n & 3;
+    if (j === i) return { kind: 'open' };
+    if (face === FACE_TOP) return { kind: 'bridge', to: j };
+    if (t.away && face === t.wallFace) return { kind: 'wall', virtual: true, by: j };
+    return { kind: 'open' };
+  }
+
+  /**
+   * What happens when the ball, on block i moving in direction d, reaches the front edge of its
+   * tile while the camera is in view v.
+   * @returns {{kind:'roll'|'bridge'|'drop', to:number} | {kind:'wall', virtual:boolean, by?:number} | {kind:'fall'}}
    */
   decide(i, d, v) {
     const b = this.blocks[i];
     const [dx, dz] = DIRS[d];
     const nx = b.x + dx, nz = b.z + dz;
-    if (this.has(nx, b.y + 1, nz)) return { kind: 'wall' };
+    if (this.has(nx, b.y + 1, nz)) return { kind: 'wall', virtual: false, by: this.at(nx, b.y + 1, nz) };
     const floor = this.at(nx, b.y, nz);
     if (floor >= 0) return { kind: 'roll', to: floor };
-    const t = this.bridgeTarget(i, d, v);
-    if (t >= 0) return { kind: 'bridge', to: t };
+    const look = this.edgeLook(i, d, v);
+    if (look.kind === 'bridge' || look.kind === 'wall') return look;
     for (let y = b.y - 1; y >= this.minY; y--) {
       const below = this.at(nx, y, nz);
       if (below >= 0) return { kind: 'drop', to: below };
@@ -166,98 +174,88 @@ export class World {
     return { kind: 'fall' };
   }
 
-  /**
-   * The ball reaches the middle of block i moving in direction d; mask holds the pin decks
-   * already knocked down. Applies pins, bumpers and top hats.
-   */
-  arrive(i, d, mask) {
-    const events = [];
-    let pos = i, dir = d, m = mask;
-    const deck = this.deckAt.get(i);
-    if (deck !== undefined && !(m & (1 << deck))) { m |= 1 << deck; events.push({ type: 'pins', deck }); }
-    const kind = this.bumperAt.get(i);
-    if (kind) { dir = bumperTurn(kind, d); events.push({ type: 'turn', from: d, to: dir }); }
-    const partner = this.hatAt.get(i);
-    if (partner !== undefined) { pos = partner; events.push({ type: 'hat', from: i, to: partner }); }
-    return { pos, dir, mask: m, events };
-  }
-
-  /** Every illusion bridge that exists in view v, once per joined pair. */
-  bridges(v) {
-    const out = [], seen = new Set();
+  /** Every illusion that exists in view v: bridges, virtual walls and lifts (for drawing and tests). */
+  illusions(v) {
+    const out = [];
     for (const b of this.blocks) {
       if (!this.freeTop(b.i)) continue;
       for (let d = 0; d < 4; d++) {
         const [dx, dz] = DIRS[d];
-        if (this.has(b.x + dx, b.y + 1, b.z + dz) || this.has(b.x + dx, b.y, b.z + dz)) continue;
-        const t = this.bridgeTarget(b.i, d, v);
-        if (t < 0) continue;
-        const k = b.i < t ? `${b.i}:${t}` : `${t}:${b.i}`;
-        if (seen.has(k)) continue;
-        seen.add(k);
-        out.push({ from: b.i, to: t, dir: d });
+        if (!this.has(b.x + dx, b.y + 1, b.z + dz) && !this.has(b.x + dx, b.y, b.z + dz)) {
+          const look = this.edgeLook(b.i, d, v);
+          if (look.kind === 'bridge') out.push({ kind: 'bridge', from: b.i, to: look.to, dir: d });
+          if (look.kind === 'wall') out.push({ kind: 'wall', from: b.i, by: look.by, dir: d });
+        }
       }
+      const j = this.liftTarget(b.i, 0, 0, v), k = this.liftTarget(b.i, 0, 1, v);
+      if (j >= 0) out.push({ kind: 'lift', from: b.i, to: j });
+      if (k >= 0 && k !== j) out.push({ kind: 'lift', from: b.i, to: k });
     }
     return out;
   }
 }
 
 /**
- * Search every way one throw can go, turning the stage at any tile edge (the game freezes time
- * while the stage turns). Cost is the number of quarter turns.
- * @returns {{strike:boolean, rotations:number, path:Array, masks:Map<number,number>, states:number}}
+ * Searches every way one roll can go. The player may turn the view at any moment (time stands still
+ * while the view turns); a turn only matters through what it does to the next checkpoint, so the
+ * search turns at checkpoints: when the ball is in the rear half of a tile, in the front half, or
+ * at rest before the roll. Cost is the number of quarter turns.
+ *
+ * State: block, direction, half (0 rear, 1 front), view.
+ * Actions on the returned path: {type:'view', view, lift} turns the view (lift: block or -1),
+ * {type:'mid', lift} rolls into the front half, {type:'edge', kind, to, lift} crosses the edge.
  */
 export function solve(world, { fixedView = null, startView = world.level.view } = {}) {
-  const full = world.fullMask, M = full + 1;
-  const enc = (b, d, v, m) => ((b * 4 + d) * 4 + v) * M + m;
-  const dist = new Map(), parent = new Map(), masks = new Map();
+  const enc = (b, d, h, v) => ((b * 4 + d) * 2 + h) * 4 + v;
+  const dec = (s) => ({ v: s & 3, h: (s >> 2) & 1, d: (s >> 3) & 3, b: s >> 5 });
+  const WON = -1; // one terminal state: the ball has reached the pin
+  const dist = new Map(), parent = new Map();
   const buckets = [];
   const push = (s, c) => { (buckets[c] ||= []).push(s); };
-  const s0 = enc(world.start.block, world.start.dir, startView, 0);
+  const relax = (s, ns, nc, action) => {
+    if (dist.has(ns) && dist.get(ns) <= nc) return;
+    dist.set(ns, nc);
+    parent.set(ns, { prev: s, action });
+    push(ns, nc);
+  };
+  const s0 = enc(world.start.block, world.start.dir, 0, startView);
   dist.set(s0, 0);
   push(s0, 0);
-  let goal = -1;
-  for (let c = 0; c < buckets.length && goal < 0; c++) {
+  let goal = null;
+  for (let c = 0; c < buckets.length && goal === null; c++) {
     const q = buckets[c];
     if (!q) continue;
     for (let qi = 0; qi < q.length; qi++) {
       const s = q[qi];
       if (dist.get(s) !== c) continue;
-      const m = s % M, rest = (s - m) / M, v = rest % 4, d = ((rest - v) / 4) % 4, b = (rest - v - d * 4) / 16;
-      if (!masks.has(m) || masks.get(m) > c) masks.set(m, c);
-      if (m === full) { goal = s; break; }
+      if (s === WON) { goal = s; break; }
+      const { b, d, h, v } = dec(s);
+      // turn the view (costs quarter turns); a nearer platform may pick the ball up
       for (let nv = 0; nv < 4; nv++) {
-        if (fixedView !== null && nv !== fixedView) continue;
-        const res = world.decide(b, d, nv);
-        if (res.kind === 'wall' || res.kind === 'fall') continue;
-        const arr = world.arrive(res.to, d, m);
-        const ns = enc(arr.pos, arr.dir, nv, arr.mask);
-        const nc = c + rotDist(v, nv);
-        if (!dist.has(ns) || dist.get(ns) > nc) {
-          dist.set(ns, nc);
-          parent.set(ns, { prev: s, view: nv, kind: res.kind, to: res.to, dir: d, events: arr.events });
-          push(ns, nc);
-        }
+        if (nv === v || (fixedView !== null && nv !== fixedView)) continue;
+        const j = world.liftTarget(b, d, h, nv);
+        const nb = j >= 0 ? j : b;
+        relax(s, nb === world.goal ? WON : enc(nb, d, h, nv), c + rotDist(v, nv), { type: 'view', view: nv, lift: j });
       }
+      // let time run to the next checkpoint (free)
+      if (h === 0) {
+        const j = world.liftTarget(b, d, 1, v);
+        const nb = j >= 0 ? j : b;
+        relax(s, nb === world.goal ? WON : enc(nb, d, 1, v), c, { type: 'mid', lift: j });
+        continue;
+      }
+      const res = world.decide(b, d, v);
+      if (res.kind === 'fall') continue;
+      if (res.kind === 'wall') {
+        relax(s, enc(b, (d + 2) % 4, 0, v), c, { type: 'edge', kind: 'wall', virtual: res.virtual, lift: -1 });
+        continue;
+      }
+      const j = res.to === world.goal ? -1 : world.liftTarget(res.to, d, 0, v);
+      const nb = j >= 0 ? j : res.to;
+      relax(s, res.to === world.goal || nb === world.goal ? WON : enc(nb, d, 0, v), c, { type: 'edge', kind: res.kind, to: res.to, lift: j });
     }
   }
   const path = [];
-  for (let s = goal; s >= 0 && parent.has(s); s = parent.get(s).prev) path.unshift(parent.get(s));
-  return { strike: goal >= 0, rotations: goal >= 0 ? dist.get(goal) : Infinity, path, masks, states: dist.size };
-}
-
-/** Fewest throws that clear every deck (1 = strike, 2 = spare), or Infinity. */
-export function minThrows(world) {
-  const { masks } = solve(world);
-  const list = [...masks.keys()];
-  if (masks.has(world.fullMask)) return 1;
-  for (const a of list) for (const b of list) if ((a | b) === world.fullMask) return 2;
-  let reach = new Set([0]);
-  for (let n = 1; n <= world.decks.length; n++) {
-    const next = new Set();
-    for (const r of reach) for (const m of list) next.add(r | m);
-    if (next.has(world.fullMask)) return n;
-    reach = next;
-  }
-  return Infinity;
+  for (let s = goal; s !== null && parent.has(s); s = parent.get(s).prev) path.unshift(parent.get(s).action);
+  return { solved: goal !== null, turns: goal !== null ? dist.get(goal) : Infinity, path, states: dist.size };
 }

@@ -3,101 +3,92 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#12040a">
+  <meta name="theme-color" content="#efede8">
   <title>Houdini Bowling</title>
-  <meta name="description" content="A bowling act of impossible angles: turn the stage until broken lanes line up.">
+  <meta name="description" content="A small puzzle about angles: turn the world until the path to the pin looks connected.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Rye&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
 </head>
-<body class="on-title">
-  <canvas id="view" aria-label="The stage. Drag sideways to turn it."></canvas>
+<body class="screen-home">
+  <canvas id="view" aria-label="The puzzle. Drag sideways to turn it."></canvas>
 
-  <div class="curtain left" aria-hidden="true"></div>
-  <div class="curtain right" aria-hidden="true"></div>
-  <div class="valance" aria-hidden="true"></div>
+  <!-- home -->
+  <section id="home" class="home" aria-label="Houdini Bowling">
+    <div class="brand">
+      <h1 class="wordmark">houdini<br>bowling<i aria-hidden="true"></i></h1>
+      <p class="tagline">Turn the world until the way to the pin looks connected. Then it is.</p>
+    </div>
+    <div class="home-actions">
+      <button id="btn-start" class="play-big" aria-label="Play">
+        <svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg>
+      </button>
+      <button id="btn-home-levels" class="text-btn">Levels</button>
+    </div>
+  </section>
 
+  <!-- level select -->
+  <section id="levels" class="levels" aria-label="Levels">
+    <header class="levels-head">
+      <button id="btn-levels-back" class="icon" aria-label="Back">
+        <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+      <h2>Levels</h2>
+      <span id="solved-count" class="count">0 / 16</span>
+    </header>
+    <div id="grid" class="grid"></div>
+  </section>
+
+  <!-- playing -->
   <header id="hud" class="hud">
-    <button id="btn-menu" class="icon-btn" aria-label="All frames">
-      <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    <button id="btn-menu" class="icon" aria-label="Levels">
+      <svg viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="5.5" height="5.5" rx="1.2"/><rect x="14" y="4.5" width="5.5" height="5.5" rx="1.2"/><rect x="4.5" y="14" width="5.5" height="5.5" rx="1.2"/><rect x="14" y="14" width="5.5" height="5.5" rx="1.2"/></svg>
     </button>
-    <div class="frame-label">
-      <span id="frame-no">Frame 1</span>
-      <strong id="frame-name">Opening Act</strong>
-    </div>
-    <div class="tally">
-      <span class="tally-item" title="Pins down"><svg viewBox="0 0 24 24" class="pin-ico"><path d="M12 2c1.6 0 2.4 1.3 2.4 2.7 0 1.2-.7 2-.7 3.1 0 1.4 2.8 3.3 2.8 7.2 0 3.6-1.9 6.8-4.5 6.8S7.5 18.6 7.5 15c0-3.9 2.8-5.8 2.8-7.2 0-1.1-.7-1.9-.7-3.1C9.6 3.3 10.4 2 12 2z"/></svg><b id="pins-down">0</b>/<span id="pins-total">10</span></span>
-      <span class="tally-item ball" title="Ball"><span>Ball</span> <b id="ball-no">1</b></span>
-    </div>
-    <button id="btn-hint" class="icon-btn" aria-label="Show me the trick">
-      <svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></svg>
+    <div class="title"><span id="lvl-no">1</span><span id="lvl-name">First roll</span></div>
+    <button id="btn-hint" class="icon" aria-label="Show me">
+      <svg viewBox="0 0 24 24"><path d="M9.5 18h5M10.5 21h3M12 3.5a5.5 5.5 0 0 0-3.2 10c.5.4.8 1 .8 1.7v.3h4.8v-.3c0-.7.3-1.3.8-1.7A5.5 5.5 0 0 0 12 3.5z"/></svg>
     </button>
-    <button id="btn-restart" class="icon-btn" aria-label="Restart frame">
-      <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.7M4 4v4h4"/></svg>
+    <button id="btn-reset" class="icon" aria-label="Reset">
+      <svg viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 0 2.1-5M5 4.5V8h3.5"/></svg>
     </button>
-    <button id="btn-sound" class="icon-btn" aria-label="Sound on" aria-pressed="true">
-      <svg viewBox="0 0 24 24"><path class="spk" d="M4 9v6h4l5 4V5L8 9z"/><path class="wave" d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/><path class="mute" d="M16 9l5 6M21 9l-5 6"/></svg>
+    <button id="btn-sound" class="icon" aria-label="Sound on" aria-pressed="true">
+      <svg viewBox="0 0 24 24" class="on"><path d="M4.5 9.5h3l4-3.5v12l-4-3.5h-3zM15 9.5a3.5 3.5 0 0 1 0 5M17.5 7a7 7 0 0 1 0 10"/></svg>
+      <svg viewBox="0 0 24 24" class="off"><path d="M4.5 9.5h3l4-3.5v12l-4-3.5h-3zM15.5 10l4 4M19.5 10l-4 4"/></svg>
     </button>
   </header>
-
-  <p id="tip" class="tip" role="status"></p>
+  <p id="tip" class="tip"></p>
 
   <footer id="controls" class="controls">
-    <button id="btn-left" class="turn-btn" aria-label="Turn the stage left">
-      <svg viewBox="0 0 24 24"><ellipse cx="12" cy="10" rx="9" ry="3.6" opacity=".45"/><path d="M20.4 11.6C19 14.3 15.8 16 12 16s-7-1.7-8.4-4.4"/><path d="M6.6 14.7l-3.2-3 4.2-1"/></svg>
+    <button id="btn-left" class="turn" aria-label="Turn left">
+      <svg viewBox="0 0 24 24"><path d="M19 13.5A7.5 7.5 0 0 0 6.2 8.2M5.5 4v4.5H10"/></svg>
     </button>
-    <button id="btn-throw" class="throw-btn">Throw</button>
-    <button id="btn-right" class="turn-btn" aria-label="Turn the stage right">
-      <svg viewBox="0 0 24 24"><ellipse cx="12" cy="10" rx="9" ry="3.6" opacity=".45"/><path d="M3.6 11.6C5 14.3 8.2 16 12 16s7-1.7 8.4-4.4"/><path d="M17.4 14.7l3.2-3-4.2-1"/></svg>
+    <button id="btn-roll" class="roll" aria-label="Roll">
+      <svg viewBox="0 0 24 24" class="go"><path d="M8 5.5v13l10.5-6.5z"/></svg>
+      <svg viewBox="0 0 24 24" class="stop"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
     </button>
-    <p class="keys">Drag or ← → to turn · Space to throw · R to restart</p>
+    <button id="btn-right" class="turn" aria-label="Turn right">
+      <svg viewBox="0 0 24 24"><path d="M5 13.5a7.5 7.5 0 0 1 12.8-5.3M18.5 4v4.5H14"/></svg>
+    </button>
   </footer>
 
-  <div id="popup" class="popup" aria-live="polite"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <section id="title" class="screen title-screen">
-    <div class="marquee">
-      <div class="bulbs" aria-hidden="true"></div>
-      <h1><span class="t1">Houdini</span><span class="t2">Bowling</span></h1>
-      <p class="tagline">A bowling act of impossible angles</p>
-    </div>
-    <p class="howto">Turn the stage until a broken lane lines up. If it looks joined, it is joined.</p>
-    <div class="title-actions">
-      <button id="btn-play" class="big-btn">Raise the curtain</button>
-      <button id="btn-frames" class="text-btn">All frames</button>
-    </div>
-  </section>
-
-  <section id="levels" class="screen levels-screen" aria-label="All frames">
-    <div class="playbill">
-      <div class="playbill-head">
-        <h2>Tonight's programme</h2>
-        <p id="star-total">0 of 60 stars</p>
-        <button id="btn-levels-close" class="icon-btn dark" aria-label="Close">
-          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
-        </button>
-      </div>
-      <div id="acts"></div>
-      <p class="legend"><b>X</b> strike: all ten with the first ball · <b>/</b> spare: two balls · a number: balls it took</p>
-    </div>
-  </section>
-
-  <section id="result" class="modal" aria-live="polite">
+  <div id="solved" class="solved" role="dialog" aria-modal="true" aria-labelledby="solved-title">
     <div class="card">
-      <p id="result-mark" class="result-mark">Strike!</p>
-      <p id="result-stars" class="stars" aria-label="3 stars">★★★</p>
-      <p id="result-note" class="result-note"></p>
-      <div class="result-actions">
-        <button id="btn-next" class="big-btn">Next frame</button>
-        <button id="btn-again" class="text-btn">Bowl it again</button>
-        <button id="btn-result-frames" class="text-btn">All frames</button>
+      <h2 id="solved-title">Solved</h2>
+      <p id="solved-tries" class="tries">First try</p>
+      <p id="solved-note" class="note"></p>
+      <div class="actions">
+        <button id="btn-next" class="primary">Next</button>
+        <button id="btn-replay" class="secondary">Replay</button>
+        <button id="btn-solved-levels" class="secondary">Levels</button>
       </div>
     </div>
-  </section>
+  </div>
 
-  <noscript><p class="noscript">Houdini Bowling needs JavaScript and WebGL.</p></noscript>
+  <noscript><p class="noscript">Houdini Bowling needs JavaScript.</p></noscript>
   <script type="module" src="src/main.js"></script>
 </body>
 </html>

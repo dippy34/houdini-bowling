@@ -1,5 +1,6 @@
-// Checks the painter's-algorithm visibility in logic.js against brute-force ray casting,
-// on random stages in all four views. Run: node tools/test-logic.mjs
+// Checks the rules in logic.js against brute-force ray casting, on random stages in all four views:
+// which face is visible in every screen triangle, what the ball sees at every open edge (a bridge,
+// a virtual wall, or nothing), and which platform picks the ball up. Run: node tools/test-logic.mjs
 import { World, VIEWS, FACE_TOP, FACE_X, FACE_Z } from '../src/logic.js';
 
 let seed = 12345;
@@ -26,6 +27,7 @@ function cast(world, v, px, py, pz) {
 }
 
 let checked = 0, bad = 0;
+const tally = { bridge: 0, wall: 0, hidden: 0, lift: 0 };
 for (let trial = 0; trial < 60; trial++) {
   const blocks = [], seen = new Set();
   const n = 5 + Math.floor(rand() * 40);
@@ -59,51 +61,73 @@ for (let trial = 0; trial < 60; trial++) {
       }
     }
   }
-  // stronger check: every bridge reported must join tiles whose shared edge projects to the same
-  // screen segment, and both tiles must be visible at the edge by ray casting.
+  const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  const top = (i) => i * 4 + FACE_TOP;
   for (let v = 0; v < 4; v++) {
     const { sx, sz } = VIEWS[v];
-    for (const br of world.bridges(v)) {
+    const ill = world.illusions(v);
+    const bridges = new Set(ill.filter((e) => e.kind === 'bridge').map((e) => `${e.from}>${e.dir}>${e.to}`));
+    const walls = new Set(ill.filter((e) => e.kind === 'wall').map((e) => `${e.from}>${e.dir}>${e.by}`));
+
+    // every reported bridge joins two tiles whose shared edge is the same segment on screen
+    for (const br of ill.filter((e) => e.kind === 'bridge')) {
       const a = world.blocks[br.from], c = world.blocks[br.to];
-      const [dx, dz] = [[1, 0], [0, 1], [-1, 0], [0, -1]][br.dir];
-      // edge midpoint of a in direction d, and the matching point on c's opposite edge
+      const [dx, dz] = dirs[br.dir];
       const ea = [a.x + 0.5 + dx * 0.5, a.y + 1, a.z + 0.5 + dz * 0.5];
       const ec = [c.x + 0.5 - dx * 0.5, c.y + 1, c.z + 0.5 - dz * 0.5];
       const k = ec[1] - ea[1];
-      const same = Math.abs(ea[0] + k * sx - ec[0]) < 1e-9 && Math.abs(ea[2] + k * sz - ec[2]) < 1e-9;
-      if (!same) { bad++; console.log('bridge edges do not coincide', trial, v, br); }
-      // just inside each tile from the edge, the ray must see that tile's top
-      const pa = [ea[0] - dx * 0.05, ea[1] + 1e-9, ea[2] - dz * 0.05];
-      const pc = [ec[0] + dx * 0.05, ec[1] + 1e-9, ec[2] + dz * 0.05];
-      if (cast(world, v, ...pa) !== a.i * 4 + FACE_TOP) { bad++; console.log('bridge start hidden', trial, v, br); }
-      if (cast(world, v, ...pc) !== c.i * 4 + FACE_TOP) { bad++; console.log('bridge end hidden', trial, v, br); }
       checked++;
+      if (Math.abs(ea[0] + k * sx - ec[0]) > 1e-9 || Math.abs(ea[2] + k * sz - ec[2]) > 1e-9) { bad++; console.log('bridge edges do not coincide', trial, v, br); }
     }
-  }
-  // completeness: wherever ray casting shows two tiles meeting edge to edge on screen (no floor or
-  // wall in between), logic.js must report the bridge.
-  for (let v = 0; v < 4; v++) {
-    const { sx, sz } = VIEWS[v];
-    const found = new Set(world.bridges(v).flatMap((br) => [`${br.from}>${br.to}`, `${br.to}>${br.from}`]));
+
+    // at every open edge, ray casting just inside and just across the edge decides what the
+    // ball should see; logic.js must report exactly that
     for (const a of world.blocks) {
       if (!world.freeTop(a.i)) continue;
-      [[1, 0], [0, 1], [-1, 0], [0, -1]].forEach(([dx, dz]) => {
+      dirs.forEach(([dx, dz], d) => {
         if (world.has(a.x + dx, a.y + 1, a.z + dz) || world.has(a.x + dx, a.y, a.z + dz)) return;
-        const ea = [a.x + 0.5 + dx * 0.5, a.y + 1, a.z + 0.5 + dz * 0.5];
-        const pa = [ea[0] - dx * 0.05, ea[1] + 1e-9, ea[2] - dz * 0.05];
-        if (cast(world, v, ...pa) !== a.i * 4 + FACE_TOP) return;
-        const pb = [ea[0] + dx * 0.05, ea[1] + 1e-9, ea[2] + dz * 0.05];
-        const hit = cast(world, v, ...pb);
-        if (hit === undefined || (hit & 3) !== FACE_TOP || hit >> 2 === a.i) return;
-        const c = world.blocks[hit >> 2];
-        // the hit tile must be the one whose cell sits right across the edge on screen
-        const k = c.y - a.y;
-        if (c.x - k * sx !== a.x + dx || c.z - k * sz !== a.z + dz) return;
+        const ea = [a.x + 0.5 + dx * 0.5, a.y + 1 + 1e-9, a.z + 0.5 + dz * 0.5];
+        const inside = cast(world, v, ea[0] - dx * 0.05, ea[1], ea[2] - dz * 0.05);
+        const across = cast(world, v, ea[0] + dx * 0.05, ea[1], ea[2] + dz * 0.05);
+        let want = 'open';
+        if (inside !== top(a.i)) want = 'hidden';
+        else if (across !== undefined && across >> 2 !== a.i) {
+          const away = dx !== 0 ? dx === -sx : dz === -sz;
+          // the face the ray meets: its axis in world terms (cast reports the axis of the exit face)
+          const axis = across & 3;
+          if (axis === FACE_TOP) want = `bridge:${across >> 2}`;
+          else if (away && axis === (dx !== 0 ? FACE_X : FACE_Z)) want = `wall:${across >> 2}`;
+        }
+        const look = world.edgeLook(a.i, d, v);
+        const got = look.kind === 'bridge' ? `bridge:${look.to}` : look.kind === 'wall' ? `wall:${look.by}` : look.kind;
         checked++;
-        if (!found.has(`${a.i}>${c.i}`)) { bad++; console.log('missed bridge', trial, v, a, c); }
+        if (want.startsWith('bridge')) tally.bridge++; else if (want.startsWith('wall')) tally.wall++; else if (want === 'hidden') tally.hidden++;
+        if (got !== want) { bad++; if (bad < 20) console.log('edge', trial, v, a, d, 'want', want, 'got', got); }
+        if (look.kind === 'bridge' && !bridges.has(`${a.i}>${d}>${look.to}`)) { bad++; console.log('bridge missing from illusions()', trial, v, a, d); }
+        if (look.kind === 'wall' && !walls.has(`${a.i}>${d}>${look.by}`)) { bad++; console.log('wall missing from illusions()', trial, v, a, d); }
+      });
+    }
+
+    // lifts: the platform whose top covers the half of the tile under the ball, if it is not the ball's own
+    for (const a of world.blocks) {
+      if (!world.freeTop(a.i)) continue;
+      dirs.forEach(([dx, dz], d) => {
+        for (const half of [0, 1]) {
+          const sgn = half ? 1 : -1;
+          const hit = cast(world, v, a.x + 0.5 + sgn * 0.25 * dx, a.y + 1 + 1e-9, a.z + 0.5 + sgn * 0.25 * dz);
+          const want = hit !== undefined && (hit & 3) === FACE_TOP && hit >> 2 !== a.i ? hit >> 2 : -1;
+          const got = world.liftTarget(a.i, d, half, v);
+          checked++;
+          if (want >= 0) tally.lift++;
+          if (got !== want) { bad++; if (bad < 20) console.log('lift', trial, v, a, d, half, 'want', want, 'got', got); }
+          if (got >= 0) {
+            const c = world.blocks[got], k = c.y - a.y; // a lift always comes toward the camera, along the line of sight
+            if (!(k > 0 && c.x - a.x === k * sx && c.z - a.z === k * sz)) { bad++; console.log('lift not on the line of sight', trial, v, a, c); }
+          }
+        }
       });
     }
   }
 }
-console.log(`${checked} checks, ${bad} failures`);
+console.log(`${checked} checks (edges seen as bridges ${tally.bridge}, walls ${tally.wall}, hidden ${tally.hidden}; lifts ${tally.lift}), ${bad} failures`);
 process.exit(bad ? 1 : 0);

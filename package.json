@@ -1,11 +1,11 @@
 {
   "name": "houdini-bowling",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "A forced-perspective bowling puzzle game on a magician's stage.",
+  "description": "A minimal forced-perspective puzzle: turn the world until the way to the pin looks connected.",
   "scripts": {
-    "test": "node tools/test-logic.mjs && node tools/check-levels.mjs",
+    "test": "node tools/test-logic.mjs && node tools/check-levels.mjs && node tools/simulate.mjs",
     "serve": "python3 -m http.server 8000"
   }
 }

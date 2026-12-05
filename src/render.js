@@ -1,222 +1,247 @@
-// The stage: three.js scene, orthographic isometric camera, blocks, props, ball, pins and sparkles.
+// The stage: an orthographic camera at one of four corners, flat three-tone blocks, the ball and
+// the pin. Everything is drawn with a few tiny shaders so the look stays flat and exact: an
+// illusion only works if a far tile and a near tile are the same colour on screen.
 import * as THREE from 'three';
 import { DIRS, VIEWS } from './logic.js';
-import * as T from './textures.js';
 import { BALL_R } from './ball.js';
 
-const PITCH = Math.asin(1 / Math.sqrt(3)); // true isometric: the camera looks along (sx, 1, sz)
+const PITCH = Math.asin(1 / Math.sqrt(3)); // true isometric: the camera looks along -(sx, 1, sz)
 export const viewYaw = (v) => Math.atan2(VIEWS[v].sz, VIEWS[v].sx);
 /** Signed smallest difference between two angles. */
 export const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
 const UP = new THREE.Vector3(0, 1, 0);
+const PIN_SCALE = 2.0;
+
+// colours are used as they are (sRGB): the shaders write them straight to the screen
+const hex = (h) => new THREE.Vector3(parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255);
+export const PALETTE = {
+  top: '#fbfaf8', left: '#d5cfc5', right: '#aba395',
+  ball: '#ef5b45', ballShade: '#b9402f', hole: '#7a281e',
+  pin: '#fbfaf8', pinShade: '#c9c3b9', band: '#ef5b45',
+};
+
+const BLOCK_VERT = /* glsl */`
+  varying vec3 vN;
+  varying vec2 vUv;
+  void main() {
+    vN = normalize(mat3(modelMatrix) * normal);
+    vUv = uv;
+    gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
+  }`;
+const BLOCK_FRAG = /* glsl */`
+  uniform vec3 uRight, uTop, uLeft, uRightTone;
+  uniform float uLine;
+  varying vec3 vN;
+  varying vec2 vUv;
+  void main() {
+    vec3 n = normalize(vN);
+    vec3 c = mix(uLeft, uRightTone, smoothstep(-0.72, 0.72, dot(n, uRight)));
+    c = mix(c, uTop, step(0.5, n.y));
+    // a hairline round every face, so tiles can be counted
+    vec2 d = min(vUv, 1.0 - vUv) / max(fwidth(vUv), vec2(1e-5));
+    c *= 1.0 - uLine * (1.0 - smoothstep(0.4, 1.4, min(d.x, d.y)));
+    gl_FragColor = vec4(c, 1.0);
+  }`;
+const ROUND_VERT = /* glsl */`
+  varying vec3 vN;
+  varying vec3 vO;
+  void main() {
+    vO = position;
+    vN = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0);
+  }`;
+const ROUND_FRAG = /* glsl */`
+  uniform vec3 uLight, uEye, uBase, uShade, uMark;
+  uniform float uKind, uOpacity, uGloss;
+  varying vec3 vN;
+  varying vec3 vO;
+  float spot(vec3 o, vec3 h, float r) {
+    float a = acos(clamp(dot(o, normalize(h)), -1.0, 1.0));
+    float w = fwidth(a) * 1.2 + 1e-4;
+    return 1.0 - smoothstep(r - w, r + w, a);
+  }
+  float band(float y, float a, float b) {
+    float w = fwidth(y) + 1e-5;
+    return smoothstep(a - w, a + w, y) * (1.0 - smoothstep(b - w, b + w, y));
+  }
+  void main() {
+    vec3 n = normalize(vN);
+    float l = dot(n, uLight) * 0.5 + 0.5;
+    vec3 c = mix(uShade, uBase, smoothstep(0.15, 0.85, l));
+    float m = 0.0;
+    if (uKind < 0.5) {
+      vec3 o = normalize(vO); // three finger holes, so the roll can be seen
+      m = max(spot(o, vec3(-0.25, 0.85, 0.46), 0.19), max(spot(o, vec3(0.25, 0.85, 0.46), 0.19), spot(o, vec3(0.0, 0.5, 0.87), 0.22)));
+    } else {
+      m = max(band(vO.y, 0.292, 0.318), band(vO.y, 0.335, 0.350));
+    }
+    c = mix(c, uMark, m);
+    c += pow(max(dot(n, normalize(uLight + uEye)), 0.0), 48.0) * uGloss;
+    gl_FragColor = vec4(c, uOpacity);
+  }`;
 
 export class Stage {
   constructor(canvas) {
     this.canvas = canvas;
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.setClearColor(0x000000, 0);
     this.renderer = renderer;
     this.scene = new THREE.Scene();
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 500);
     this.yaw = viewYaw(0);
     this.center = new THREE.Vector3();
-    this.fit = null; // smoothed {s, cx, cy}
+    this.corners = [];
+    this.fit = null; // smoothed framing {s, cx, cy}
     this.insets = { top: 80, bottom: 130, left: 16, right: 16 };
     this.time = 0;
-    this.shake = 0;
+    this.effects = [];
 
-    this.scene.add(new THREE.HemisphereLight(0xffe8d0, 0x2a0710, 1.0));
-    this.key = new THREE.DirectionalLight(0xfff0dc, 2.4);
-    this.rim = new THREE.DirectionalLight(0xff8a7a, 0.55);
-    this.scene.add(this.key, this.key.target, this.rim, this.rim.target);
-    this.scene.environment = this.makeEnvironment();
-    this.scene.environmentIntensity = 0.55;
-
-    this.tex = {
-      lane: T.laneTexture(), side: T.sideTexture(), start: T.startTexture(), deck: T.deckTexture(),
-      bumper: T.bumperTexture(), pin: T.pinTexture(), ball: T.ballTexture(), shadow: T.shadowTexture(),
-      spark: T.sparkTexture(), seam: T.seamTexture(), aim: T.aimTexture(),
-    };
-    this.mat = {
-      top: new THREE.MeshStandardMaterial({ map: this.tex.lane, roughness: 0.42, metalness: 0.0 }),
-      side: new THREE.MeshStandardMaterial({ map: this.tex.side, roughness: 0.55, metalness: 0.15 }),
-      pin: new THREE.MeshStandardMaterial({ map: this.tex.pin, roughness: 0.3, metalness: 0.0 }),
-      gold: new THREE.MeshStandardMaterial({ color: 0xe2b54e, roughness: 0.25, metalness: 0.9 }),
-      hat: new THREE.MeshStandardMaterial({ color: 0x141015, roughness: 0.35, metalness: 0.1 }),
-      band: new THREE.MeshStandardMaterial({ color: 0xb3122c, roughness: 0.5 }),
-    };
-    this.decal = (map, opacity = 1) => new THREE.MeshBasicMaterial({
-      map, transparent: true, opacity, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    const P = Object.fromEntries(Object.entries(PALETTE).map(([k, v]) => [k, hex(v)]));
+    this.blockMat = new THREE.ShaderMaterial({
+      vertexShader: BLOCK_VERT, fragmentShader: BLOCK_FRAG,
+      uniforms: { uRight: { value: new THREE.Vector3(1, 0, 0) }, uTop: { value: P.top }, uLeft: { value: P.left }, uRightTone: { value: P.right }, uLine: { value: 0.055 } },
     });
+    this.light = new THREE.Vector3(0, 1, 0);
+    this.eye = new THREE.Vector3(0, 1, 0);
+    const round = (base, shade, mark, kind, gloss) => new THREE.ShaderMaterial({
+      vertexShader: ROUND_VERT, fragmentShader: ROUND_FRAG, transparent: kind === 0,
+      uniforms: {
+        uLight: { value: this.light }, uEye: { value: this.eye }, uBase: { value: base }, uShade: { value: shade },
+        uMark: { value: mark }, uKind: { value: kind }, uOpacity: { value: 1 }, uGloss: { value: gloss },
+      },
+    });
+    this.ballMat = round(P.ball, P.ballShade, P.hole, 0, 0.3);
+    this.pinMat = round(P.pin, P.pinShade, P.band, 1, 0.15);
 
+    this.shadowTex = makeShadowTexture();
     this.pinGeo = makePinGeometry();
     this.levelGroup = new THREE.Group();
     this.scene.add(this.levelGroup);
     this.makeBall();
-    this.sprites = [];
-    this.pins = [];
-    this.seams = [[], [], [], []];
-  }
-
-  makeEnvironment() {
-    // a tiny theatre for reflections: warm house lights above, dark pit below
-    const env = new THREE.Scene();
-    const geo = new THREE.SphereGeometry(50, 32, 16);
-    const colors = [];
-    const pos = geo.attributes.position;
-    const top = new THREE.Color(0xffe2bf), mid = new THREE.Color(0x5c1420), low = new THREE.Color(0x070102);
-    for (let i = 0; i < pos.count; i++) {
-      const t = pos.getY(i) / 50;
-      const c = t > 0 ? mid.clone().lerp(top, t ** 1.5) : mid.clone().lerp(low, Math.min(1, -t * 2));
-      colors.push(c.r, c.g, c.b);
-    }
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    env.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
-    for (const [x, y, z] of [[-20, 30, 10], [25, 28, -5], [0, 35, -25]]) {
-      const box = new THREE.Mesh(new THREE.PlaneGeometry(14, 9), new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide }));
-      box.material.color.multiplyScalar(4);
-      box.position.set(x, y, z);
-      box.lookAt(0, 0, 0);
-      env.add(box);
-    }
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const rt = pmrem.fromScene(env, 0.04);
-    pmrem.dispose();
-    return rt.texture;
   }
 
   makeBall() {
     const geo = new THREE.SphereGeometry(BALL_R, 48, 32);
-    const mat = new THREE.MeshPhysicalMaterial({
-      map: this.tex.ball, roughness: 0.22, metalness: 0.05, clearcoat: 1, clearcoatRoughness: 0.08,
-    });
     this.ball = new THREE.Group();
-    this.ballSpin = new THREE.Mesh(geo, mat);
+    this.ballSpin = new THREE.Mesh(geo, this.ballMat);
+    this.ballSpin.renderOrder = 2;
     this.ball.add(this.ballSpin);
-    // x-ray outline where the ball is hidden behind the stage
+    // a faint outline where the ball is hidden behind a block (slightly larger, so it never shows on the ball itself)
     const ghost = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-      color: 0xffe2a0, transparent: true, opacity: 0.35, depthWrite: false, depthFunc: THREE.GreaterDepth,
+      color: PALETTE.ball, transparent: true, opacity: 0.28, depthWrite: false, depthFunc: THREE.GreaterDepth,
     }));
+    ghost.scale.setScalar(1.03);
     ghost.renderOrder = 10;
     this.ball.add(ghost);
-    this.ballShadow = new THREE.Mesh(new THREE.PlaneGeometry(BALL_R * 2.6, BALL_R * 2.6), this.decal(this.tex.shadow, 0.9));
+    this.ballShadow = new THREE.Mesh(new THREE.PlaneGeometry(BALL_R * 2.4, BALL_R * 2.4), new THREE.MeshBasicMaterial({
+      map: this.shadowTex, transparent: true, depthWrite: false, opacity: 0.5, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    }));
     this.ballShadow.rotation.x = -Math.PI / 2;
     this.scene.add(this.ball, this.ballShadow);
   }
 
-  /** Build the meshes for a world. `faces` maps deck index to the direction its head pin faces. */
-  load(world, faces = []) {
+  /** Build the meshes for a world. */
+  load(world) {
     this.world = world;
     for (const c of [...this.levelGroup.children]) {
       this.levelGroup.remove(c);
       c.traverse((o) => { if (o.geometry && o.geometry !== this.pinGeo) o.geometry.dispose(); });
     }
-    for (const s of this.sprites) this.scene.remove(s.sprite);
-    this.sprites = [];
-    this.pins = [];
-    this.levelGroup.add(...buildBlocks(world, this.mat));
+    for (const e of this.effects) this.scene.remove(e.mesh);
+    this.effects = [];
+    this.levelGroup.add(buildBlocks(world, this.blockMat));
 
-    // bounding box, for framing
     const box = new THREE.Box3();
-    for (const b of world.blocks) box.expandByPoint(new THREE.Vector3(b.x, b.y, b.z)).expandByPoint(new THREE.Vector3(b.x + 1, b.y + 1, b.z + 1));
-    box.getCenter(this.center);
     this.corners = [];
     for (const b of world.blocks) {
-      for (let i = 0; i < 8; i++) this.corners.push(new THREE.Vector3(b.x + (i & 1), b.y + ((i >> 1) & 1) + (i >> 1 & 1) * 0.4, b.z + ((i >> 2) & 1)));
+      for (let i = 0; i < 8; i++) this.corners.push(new THREE.Vector3(b.x + (i & 1), b.y + ((i >> 1) & 1), b.z + ((i >> 2) & 1)));
     }
+    for (const c of this.corners) box.expandByPoint(c);
+    box.getCenter(this.center);
     this.fit = null;
 
-    const flat = (mat, b, dir = 0, size = 0.92) => {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat);
-      m.rotation.set(-Math.PI / 2, 0, -Math.atan2(DIRS[dir][1], DIRS[dir][0]));
-      m.position.set(b.x + 0.5, b.y + 1.002, b.z + 0.5);
-      this.levelGroup.add(m);
-      return m;
-    };
-    const tileTop = (i) => world.blocks[i];
+    // a small arrow on the start tile: which way the ball will roll
+    const s = world.blocks[world.start.block];
+    const [dx, dz] = DIRS[world.start.dir];
+    const shape = new THREE.Shape();
+    shape.moveTo(-0.09, 0.15); shape.lineTo(0.08, 0); shape.lineTo(-0.09, -0.15);
+    shape.lineTo(-0.04, -0.15); shape.lineTo(0.03, 0); shape.lineTo(-0.04, 0.15);
+    this.arrow = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({
+      color: PALETTE.ball, transparent: true, opacity: 0.8, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+    }));
+    this.arrow.rotation.set(-Math.PI / 2, 0, Math.atan2(-dz, dx));
+    this.arrow.position.set(s.x + 0.5 + dx * 0.36, s.y + 1.002, s.z + 0.5 + dz * 0.36);
+    this.levelGroup.add(this.arrow);
+    this.arrowOn = true;
 
-    flat(this.decal(this.tex.start, 0.9), tileTop(world.start.block), world.start.dir, 0.86);
-    {
-      // aim guide: chevrons from the ball's nose toward the first tile ahead
-      const b = tileTop(world.start.block), [dx, dz] = DIRS[world.start.dir];
-      const mat = new THREE.MeshBasicMaterial({ map: this.tex.aim, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
-      this.aim = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 0.26), mat);
-      this.aim.rotation.set(-Math.PI / 2, 0, -Math.atan2(dz, dx));
-      this.aim.position.set(b.x + 0.5 + dx * 0.82, b.y + 1.004, b.z + 0.5 + dz * 0.82);
-      this.levelGroup.add(this.aim);
-      this.aimOn = true;
+    // the pin, on a pivot at its foot so it can tip over
+    const g = world.blocks[world.goal];
+    this.pinPivot = new THREE.Group();
+    this.pin = new THREE.Mesh(this.pinGeo, this.pinMat);
+    this.pin.scale.setScalar(PIN_SCALE);
+    this.pinPivot.add(this.pin);
+    this.levelGroup.add(this.pinPivot);
+    this.pinHome = new THREE.Vector3(g.x + 0.5, g.y + 1, g.z + 0.5);
+    this.corners.push(this.pinHome.clone().add(new THREE.Vector3(0, 0.42 * PIN_SCALE, 0)));
+    this.resetPin();
+  }
+
+  resetPin() {
+    this.pinFall = null;
+    this.pinPivot.position.copy(this.pinHome);
+    this.pinPivot.quaternion.identity();
+    this.pin.position.set(0, 0, 0);
+  }
+
+  /** The ball has reached the pin, rolling in direction `dir`. */
+  knockPin(dir) {
+    const [dx, dz] = DIRS[dir];
+    const foot = 0.06 * PIN_SCALE;
+    this.pinPivot.position.copy(this.pinHome).add(new THREE.Vector3(dx * foot, 0, dz * foot));
+    this.pin.position.set(-dx * foot, 0, -dz * foot);
+    this.pinFall = { t: 0, axis: new THREE.Vector3(dz, 0, -dx), dir: new THREE.Vector3(dx, 0, dz) };
+    this.ring(this.pinHome);
+  }
+
+  updatePin(dt) {
+    const f = this.pinFall;
+    if (!f) return;
+    f.t += dt;
+    // tips over with gravity, bounces once, settles on its side
+    const T = 0.42;
+    let a;
+    if (f.t < T) a = (Math.PI / 2) * (f.t / T) ** 2;
+    else { const u = f.t - T; a = Math.PI / 2 - Math.max(0, Math.sin(u * 14) * 0.18 * Math.exp(-u * 7)); }
+    this.pinPivot.quaternion.setFromAxisAngle(f.axis, a);
+    const slide = Math.min(0.12, f.t * 0.25);
+    const foot = 0.06 * PIN_SCALE;
+    this.pinPivot.position.copy(this.pinHome).addScaledVector(f.dir, foot + slide);
+  }
+
+  /** An expanding ring on a tile top. */
+  ring(at, delay = 0) {
+    for (let k = 0; k < 2; k++) {
+      const mesh = new THREE.Mesh(new THREE.RingGeometry(0.34, 0.39, 64), new THREE.MeshBasicMaterial({
+        color: PALETTE.ball, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+      }));
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(at.x, at.y + 0.004, at.z);
+      this.scene.add(mesh);
+      this.effects.push({ mesh, t: -delay - k * 0.22, life: 1.0 });
     }
+  }
 
-    world.decks.forEach((deck, di) => {
-      const b = tileTop(deck.block);
-      const face = faces[di] ?? world.start.dir;
-      flat(this.decal(this.tex.deck, 0.8), b, face, 0.9);
-      const [fx, fz] = DIRS[face];
-      T.pinLayout(deck.count).forEach(([u, v]) => {
-        // u runs along the facing direction (head pin first), v across it
-        const px = b.x + 0.5 + fx * u - fz * v, pz = b.z + 0.5 + fz * u + fx * v;
-        const mesh = new THREE.Mesh(this.pinGeo, this.mat.pin);
-        mesh.position.set(px, b.y + 1, pz);
-        mesh.rotation.y = Math.random() * Math.PI * 2;
-        this.levelGroup.add(mesh);
-        this.pins.push({ deck: di, mesh, home: mesh.position.clone(), vel: new THREE.Vector3(), spin: new THREE.Vector3(), live: false, rest: 0 });
-      });
-    });
-
-    for (const [i, kind] of world.bumperAt) {
-      const b = tileTop(i);
-      flat(this.decal(this.tex.bumper, 0.95), b, 0, 0.8);
-      const g = new THREE.Group();
-      const len = Math.SQRT2 * 0.86;
-      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, len, 12), this.mat.gold);
-      rail.rotation.z = Math.PI / 2;
-      rail.position.y = 0.1;
-      g.add(rail);
-      for (const s of [-1, 1]) {
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.14, 10), this.mat.gold);
-        post.position.set((s * len) / 2, 0.07, 0);
-        g.add(post);
-        const knob = new THREE.Mesh(new THREE.SphereGeometry(0.055, 12, 8), this.mat.gold);
-        knob.position.set((s * len) / 2, 0.15, 0);
-        g.add(knob);
-      }
-      // 'a' lies along x = z, 'b' along x + z = 1
-      g.rotation.y = kind === 'a' ? -Math.PI / 4 : Math.PI / 4;
-      g.position.set(b.x + 0.5, b.y + 1, b.z + 0.5);
-      this.levelGroup.add(g);
-    }
-
-    this.hatMeshes = new Map();
-    for (const [i] of world.hatAt) {
-      const b = tileTop(i);
-      const g = makeHat(this.mat);
-      g.position.set(b.x + 0.5, b.y + 1, b.z + 0.5);
-      this.levelGroup.add(g);
-      this.hatMeshes.set(i, g);
-    }
-
-    // glowing seams for every illusion bridge, one set per view
-    this.seams = [0, 1, 2, 3].map((v) => {
-      const list = [];
-      for (const br of world.bridges(v)) {
-        for (const [bi, d] of [[br.from, br.dir], [br.to, (br.dir + 2) % 4]]) {
-          const b = world.blocks[bi];
-          const [dx, dz] = DIRS[d];
-          const m = new THREE.Mesh(new THREE.PlaneGeometry(0.96, 0.16), new THREE.MeshBasicMaterial({
-            map: this.tex.seam, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
-            color: 0xffd27a, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
-          }));
-          m.rotation.set(-Math.PI / 2, 0, dx !== 0 ? Math.PI / 2 : 0);
-          m.position.set(b.x + 0.5 + dx * 0.44, b.y + 1.003, b.z + 0.5 + dz * 0.44);
-          m.userData.phase = Math.random() * 6;
-          this.levelGroup.add(m);
-          list.push({ mesh: m, at: m.position.clone() });
-        }
-      }
-      return list;
+  updateEffects(dt) {
+    this.effects = this.effects.filter((e) => {
+      e.t += dt;
+      if (e.t >= e.life) { this.scene.remove(e.mesh); e.mesh.geometry.dispose(); e.mesh.material.dispose(); return false; }
+      const k = Math.max(0, e.t) / e.life;
+      e.mesh.visible = e.t > 0;
+      e.mesh.scale.setScalar(1 + k * 1.6);
+      e.mesh.material.opacity = 0.75 * (1 - k) ** 1.5;
+      return true;
     });
   }
 
@@ -239,7 +264,7 @@ export class Stage {
     const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
     const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
 
-    // frame every block for the current angle, inside the area the HUD leaves free
+    // frame every block for the current angle, inside the area the interface leaves free
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     const p = new THREE.Vector3();
     for (const c of this.corners) {
@@ -247,203 +272,69 @@ export class Stage {
       const x = p.dot(right), y = p.dot(up);
       if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
     }
-    const pad = 0.5, { top, bottom, left, right: rt } = this.insets;
+    if (!this.corners.length) { x0 = y0 = -1; x1 = y1 = 1; }
+    const pad = 0.6, { top, bottom, left, right: rt } = this.insets;
     const W = this.w || 1, H = this.h || 1;
     const safeW = Math.max(80, W - left - rt), safeH = Math.max(80, H - top - bottom);
-    const s = Math.max((x1 - x0 + pad * 2) / safeW, (y1 - y0 + pad * 2) / safeH, 1 / 150);
+    const s = Math.max((x1 - x0 + pad * 2) / safeW, (y1 - y0 + pad * 2) / safeH, 1 / 110);
     const target = { s, cx: (x0 + x1) / 2 - ((left - rt) / 2) * s, cy: (y0 + y1) / 2 - ((bottom - top) / 2) * s };
     if (!this.fit) this.fit = { ...target };
-    const k = 1 - Math.exp(-dt * 7);
+    const k = 1 - Math.exp(-dt * 6);
     for (const key of ['s', 'cx', 'cy']) this.fit[key] += (target[key] - this.fit[key]) * k;
     const f = this.fit;
-    let sx = 0, sy = 0;
-    if (this.shake > 0) {
-      sx = (Math.random() - 0.5) * this.shake * 0.12;
-      sy = (Math.random() - 0.5) * this.shake * 0.12;
-      this.shake = Math.max(0, this.shake - dt * 3);
-    }
-    cam.left = f.cx - (W * f.s) / 2 + sx;
-    cam.right = f.cx + (W * f.s) / 2 + sx;
-    cam.top = f.cy + (H * f.s) / 2 + sy;
-    cam.bottom = f.cy - (H * f.s) / 2 + sy;
+    cam.left = f.cx - (W * f.s) / 2;
+    cam.right = f.cx + (W * f.s) / 2;
+    cam.top = f.cy + (H * f.s) / 2;
+    cam.bottom = f.cy - (H * f.s) / 2;
     cam.updateProjectionMatrix();
 
-    // lights follow the camera so the faces always read top / left / right
-    const back = dir;
-    this.key.position.copy(this.center).addScaledVector(right, -6).addScaledVector(UP, 10).addScaledVector(back, 4);
-    this.key.target.position.copy(this.center);
-    this.rim.position.copy(this.center).addScaledVector(right, 8).addScaledVector(UP, 3).addScaledVector(back, -2);
-    this.rim.target.position.copy(this.center);
+    // the light follows the camera, so faces always read light top, mid left, dark right
+    const back = new THREE.Vector3(Math.cos(this.yaw), 0, Math.sin(this.yaw));
+    this.blockMat.uniforms.uRight.value.copy(right).setY(0).normalize();
+    this.light.copy(right).multiplyScalar(-0.5).addScaledVector(UP, 0.75).addScaledVector(back, 0.45).normalize();
+    this.eye.copy(dir);
   }
 
-  /** Screen position (CSS px) of a world point, for DOM popups. */
+  /** Screen position (CSS px) of a world point. */
   toScreen(v) {
-    const p = v.clone().project(this.camera);
+    const p = new THREE.Vector3(v.x, v.y, v.z).project(this.camera);
     return { x: ((p.x + 1) / 2) * this.w, y: ((1 - p.y) / 2) * this.h };
   }
 
   // ───────────── ball ─────────────
 
-  /** state: {pos:{x,y,z}, move:{x,z} distance rolled this frame, scale, visible, surface (y or null)} */
+  /** st: {pos:{x,y,z}, move:{x,z} distance rolled this frame, scale, surface: y of the tile below or null} */
   setBall(st) {
-    this.ball.visible = st.visible;
     this.ball.position.set(st.pos.x, st.pos.y, st.pos.z);
-    this.ball.scale.setScalar(st.scale ?? 1);
+    const sc = st.scale ?? 1;
+    this.ball.scale.setScalar(sc);
+    this.ballMat.uniforms.uOpacity.value = Math.min(1, sc * 1.6 - 0.6);
     if (st.move && (st.move.x || st.move.z)) {
       const dist = Math.hypot(st.move.x, st.move.z);
       const axis = new THREE.Vector3(st.move.z, 0, -st.move.x).normalize();
       this.ballSpin.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(axis, dist / BALL_R));
     }
-    const shadow = this.ballShadow;
-    if (st.visible && st.surface != null && st.pos.y - st.surface < 3) {
-      shadow.visible = true;
-      shadow.position.set(st.pos.x, st.surface + 0.004, st.pos.z);
+    const sh = this.ballShadow;
+    if (st.surface != null && st.pos.y - st.surface < 3) {
+      sh.visible = true;
+      sh.position.set(st.pos.x, st.surface + 0.003, st.pos.z);
       const h = Math.max(0, st.pos.y - st.surface - BALL_R);
-      shadow.material.opacity = 0.85 * Math.max(0, 1 - h / 2.5) * (st.scale ?? 1);
-      shadow.scale.setScalar((1 + h * 0.3) * (st.scale ?? 1));
-    } else shadow.visible = false;
-  }
-
-  // ───────────── pins ─────────────
-
-  resetPins() {
-    for (const p of this.pins) {
-      p.live = false; p.rest = 0;
-      p.mesh.visible = true;
-      p.mesh.position.copy(p.home);
-      p.mesh.quaternion.identity();
-      p.mesh.rotation.y = Math.random() * Math.PI * 2;
-    }
-  }
-
-  knockDeck(deck, dir) {
-    const [dx, dz] = DIRS[dir];
-    const fwd = new THREE.Vector3(dx, 0, dz), side = new THREE.Vector3(-dz, 0, dx);
-    for (const p of this.pins) {
-      if (p.deck !== deck) continue;
-      const lateral = (p.mesh.position.x - p.home.x) * 0; // all start home; spread comes from offsets below
-      const off = new THREE.Vector3().subVectors(p.home, this.deckCenter(deck));
-      const across = off.dot(side);
-      p.vel.copy(fwd).multiplyScalar(1.4 + Math.random() * 1.8)
-        .addScaledVector(side, across * 5 + (Math.random() - 0.5) * 1.6 + lateral)
-        .add(new THREE.Vector3(0, 1.4 + Math.random() * 1.6, 0));
-      p.spin.set(dz, 0, -dx).multiplyScalar(-(8 + Math.random() * 10)).add(new THREE.Vector3((Math.random() - 0.5) * 6, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 6));
-      p.live = true;
-      p.rest = 0;
-      p.delay = Math.max(0, off.dot(fwd) + 0.3) * 0.12;
-    }
-  }
-
-  deckCenter(deck) {
-    const b = this.world.blocks[this.world.decks[deck].block];
-    return new THREE.Vector3(b.x + 0.5, b.y + 1, b.z + 0.5);
-  }
-
-  /** Highest tile top under (x, z) at or below height y, or null. */
-  floorAt(x, y, z) {
-    const cx = Math.floor(x), cz = Math.floor(z);
-    let best = null;
-    for (let yy = Math.floor(y); yy >= this.world.minY - 1; yy--) {
-      const i = this.world.at(cx, yy - 1, cz);
-      if (i >= 0) { best = yy; break; }
-    }
-    return best;
-  }
-
-  updatePins(dt) {
-    const q = new THREE.Quaternion();
-    for (const p of this.pins) {
-      if (!p.live) continue;
-      if (p.delay > 0) { p.delay -= dt; continue; }
-      const m = p.mesh;
-      p.vel.y -= 18 * dt;
-      m.position.addScaledVector(p.vel, dt);
-      const w = p.spin.length();
-      if (w > 1e-3) {
-        q.setFromAxisAngle(p.spin.clone().divideScalar(w), w * dt);
-        m.quaternion.premultiply(q);
-      }
-      const floor = this.floorAt(m.position.x, m.position.y + 0.3, m.position.z);
-      if (floor !== null && m.position.y < floor + 0.05 && m.position.y > floor - 0.4) {
-        m.position.y = floor + 0.05;
-        p.vel.y = Math.abs(p.vel.y) * 0.25;
-        p.vel.x *= 0.6; p.vel.z *= 0.6;
-        p.spin.multiplyScalar(0.55);
-        // settle onto its side
-        const axis = new THREE.Vector3(0, 1, 0).applyQuaternion(m.quaternion);
-        axis.y = 0;
-        if (axis.lengthSq() < 1e-4) axis.set(1, 0, 0);
-        axis.normalize();
-        const lying = new THREE.Quaternion().setFromUnitVectors(UP, axis);
-        m.quaternion.slerp(lying, 0.35);
-        p.rest += dt;
-        if (p.rest > 0.8 && p.vel.lengthSq() < 0.05) p.live = false;
-      }
-      if (m.position.y < this.world.minY - 12) { p.live = false; m.visible = false; }
-    }
-  }
-
-  // ───────────── sparkles ─────────────
-
-  spark(pos, { count = 12, speed = 1.5, life = 0.9, size = 0.25, color = 0xffe1a0, up = 1, gravity = 1.5, spread = 0.3 } = {}) {
-    for (let i = 0; i < count; i++) {
-      const mat = new THREE.SpriteMaterial({ map: this.tex.spark, color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
-      const s = new THREE.Sprite(mat);
-      s.position.set(pos.x + (Math.random() - 0.5) * spread, pos.y + (Math.random() - 0.5) * spread * 0.5, pos.z + (Math.random() - 0.5) * spread);
-      const a = Math.random() * Math.PI * 2, e = Math.random();
-      const vel = new THREE.Vector3(Math.cos(a) * speed * e, up * (0.5 + Math.random()) * speed, Math.sin(a) * speed * e);
-      const sz = size * (0.5 + Math.random());
-      s.scale.setScalar(sz);
-      this.scene.add(s);
-      this.sprites.push({ sprite: s, vel, life, age: 0, size: sz, gravity });
-    }
-  }
-
-  confetti(pos, count = 50) {
-    const colors = [0xffd36a, 0xfff4dc, 0xd61f3c, 0xffffff, 0xf2a93b];
-    for (let i = 0; i < count; i++) {
-      this.spark(pos, { count: 1, speed: 3.2, life: 1.4 + Math.random(), size: 0.18 + Math.random() * 0.18, color: colors[i % colors.length], up: 1.6, gravity: 4, spread: 0.5 });
-    }
-  }
-
-  updateSprites(dt) {
-    this.sprites = this.sprites.filter((p) => {
-      p.age += dt;
-      if (p.age >= p.life) { this.scene.remove(p.sprite); p.sprite.material.dispose(); return false; }
-      p.vel.y -= p.gravity * dt;
-      p.sprite.position.addScaledVector(p.vel, dt);
-      const t = p.age / p.life;
-      p.sprite.material.opacity = t < 0.15 ? t / 0.15 : 1 - (t - 0.15) / 0.85;
-      p.sprite.material.rotation += dt * 3;
-      p.sprite.scale.setScalar(p.size * (1 - t * 0.5));
-      return true;
-    });
+      sh.material.opacity = 0.5 * Math.max(0, 1 - h / 2.5) * sc;
+      sh.scale.setScalar((1 + h * 0.3) * sc);
+    } else sh.visible = false;
   }
 
   // ───────────── frame ─────────────
 
-  /** How squarely the camera faces view v: 1 when snapped, 0 beyond 22.5 degrees. */
-  alignment(v) {
-    return Math.max(0, 1 - Math.abs(angleDiff(this.yaw, viewYaw(v))) / (Math.PI / 8));
-  }
-
   render(dt) {
     this.time += dt;
     this.updateCamera(dt);
-    this.updatePins(dt);
-    this.updateSprites(dt);
-    if (this.aim) {
-      const target = this.aimOn ? 0.55 + 0.35 * Math.sin(this.time * 5) : 0;
-      this.aim.material.opacity += (target - this.aim.material.opacity) * Math.min(1, dt * 10);
-      this.aim.visible = this.aim.material.opacity > 0.02;
-    }
-    for (let v = 0; v < 4; v++) {
-      const a = this.alignment(v) ** 2;
-      for (const s of this.seams[v]) {
-        s.mesh.material.opacity = a * (0.55 + 0.45 * Math.sin(this.time * 4 + s.mesh.userData.phase));
-        s.mesh.visible = a > 0.01;
-        if (a > 0.95 && Math.random() < dt * 1.2) this.spark(s.at, { count: 1, speed: 0.25, life: 1.1, size: 0.16, up: 0.6, gravity: 0, spread: 0.7 });
-      }
+    this.updatePin(dt);
+    this.updateEffects(dt);
+    if (this.arrow) {
+      const target = this.arrowOn ? 0.55 + 0.3 * Math.sin(this.time * 4) : 0;
+      this.arrow.material.opacity += (target - this.arrow.material.opacity) * Math.min(1, dt * 10);
+      this.arrow.visible = this.arrow.material.opacity > 0.02;
     }
     this.renderer.render(this.scene, this.camera);
   }
@@ -451,66 +342,54 @@ export class Stage {
 
 // ───────────── geometry helpers ─────────────
 
+/** One mesh for all blocks; faces between touching blocks are left out. */
 function buildBlocks(world, mat) {
-  const tops = { p: [], n: [], u: [], i: [] }, sides = { p: [], n: [], u: [], i: [] };
-  const quad = (g, c, n, u, v, uvRot = false) => {
-    const base = g.p.length / 3;
-    const corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
-    const uvs = uvRot ? [[0, 1], [0, 0], [1, 0], [1, 1]] : [[0, 0], [1, 0], [1, 1], [0, 1]];
-    corners.forEach(([a, b], k) => {
-      g.p.push(c[0] + u[0] * a + v[0] * b, c[1] + u[1] * a + v[1] * b, c[2] + u[2] * a + v[2] * b);
-      g.n.push(...n);
-      g.u.push(...uvs[k]);
+  const p = [], n = [], u = [], idx = [];
+  const quad = (c, nn, a, b) => {
+    const base = p.length / 3;
+    [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].forEach(([s, t]) => {
+      p.push(c[0] + a[0] * s + b[0] * t, c[1] + a[1] * s + b[1] * t, c[2] + a[2] * s + b[2] * t);
+      n.push(...nn);
+      u.push(s + 0.5, t + 0.5);
     });
-    g.i.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
   };
-  for (const b of world.blocks) {
-    const { x, y, z } = b;
+  for (const { x, y, z } of world.blocks) {
     const cx = x + 0.5, cy = y + 0.5, cz = z + 0.5;
-    if (!world.has(x, y + 1, z)) {
-      // boards run along the lane: along z if the tile only has neighbours in z
-      const alongZ = !world.has(x + 1, y, z) && !world.has(x - 1, y, z) && (world.has(x, y, z + 1) || world.has(x, y, z - 1));
-      quad(tops, [cx, y + 1, cz], [0, 1, 0], [1, 0, 0], [0, 0, -1], alongZ);
-    }
-    if (!world.has(x + 1, y, z)) quad(sides, [x + 1, cy, cz], [1, 0, 0], [0, 0, -1], [0, 1, 0]);
-    if (!world.has(x - 1, y, z)) quad(sides, [x, cy, cz], [-1, 0, 0], [0, 0, 1], [0, 1, 0]);
-    if (!world.has(x, y, z + 1)) quad(sides, [cx, cy, z + 1], [0, 0, 1], [1, 0, 0], [0, 1, 0]);
-    if (!world.has(x, y, z - 1)) quad(sides, [cx, cy, z], [0, 0, -1], [-1, 0, 0], [0, 1, 0]);
+    if (!world.has(x, y + 1, z)) quad([cx, y + 1, cz], [0, 1, 0], [1, 0, 0], [0, 0, -1]);
+    if (!world.has(x + 1, y, z)) quad([x + 1, cy, cz], [1, 0, 0], [0, 0, -1], [0, 1, 0]);
+    if (!world.has(x - 1, y, z)) quad([x, cy, cz], [-1, 0, 0], [0, 0, 1], [0, 1, 0]);
+    if (!world.has(x, y, z + 1)) quad([cx, cy, z + 1], [0, 0, 1], [1, 0, 0], [0, 1, 0]);
+    if (!world.has(x, y, z - 1)) quad([cx, cy, z], [0, 0, -1], [-1, 0, 0], [0, 1, 0]);
   }
-  const mesh = (g, m) => {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(g.p, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(g.n, 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(g.u, 2));
-    geo.setIndex(g.i);
-    return new THREE.Mesh(geo, m);
-  };
-  return [mesh(tops, mat.top), mesh(sides, mat.side)];
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(u, 2));
+  geo.setIndex(idx);
+  return new THREE.Mesh(geo, mat);
 }
 
 function makePinGeometry() {
-  // profile of a tenpin, scaled to stand 0.42 tall on a 1x1 tile
+  // profile of a tenpin, 0.42 tall before scaling
   const prof = [
     [0, 0], [0.034, 0], [0.042, 0.03], [0.058, 0.1], [0.062, 0.14], [0.055, 0.2], [0.038, 0.26],
     [0.026, 0.3], [0.028, 0.33], [0.037, 0.37], [0.036, 0.4], [0.022, 0.415], [0, 0.42],
   ].map(([r, y]) => new THREE.Vector2(r, y));
-  return new THREE.LatheGeometry(prof, 18);
+  return new THREE.LatheGeometry(prof, 28);
 }
 
-function makeHat(mat) {
-  const g = new THREE.Group();
-  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.03, 32), mat.hat);
-  brim.position.y = 0.015;
-  const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.2, 0.42, 32, 1, true), mat.hat);
-  crown.position.y = 0.24;
-  crown.material = mat.hat.clone();
-  crown.material.side = THREE.DoubleSide;
-  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.205, 0.205, 0.08, 32, 1, true), mat.band);
-  band.position.y = 0.08;
-  band.scale.setScalar(1.02);
-  const inside = new THREE.Mesh(new THREE.CircleGeometry(0.21, 32), new THREE.MeshBasicMaterial({ color: 0x050204 }));
-  inside.rotation.x = -Math.PI / 2;
-  inside.position.y = 0.43;
-  g.add(brim, crown, band, inside);
-  return g;
+function makeShadowTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, 'rgba(40,30,20,0.9)');
+  grad.addColorStop(0.5, 'rgba(40,30,20,0.45)');
+  grad.addColorStop(1, 'rgba(40,30,20,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 64, 64);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
 }

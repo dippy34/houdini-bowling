@@ -1,4 +1,4 @@
-// Every sound is synthesised with WebAudio: rumble, pin crash, magic chimes, applause.
+// Every sound is synthesised with WebAudio, so there are no files to load.
 export class Sound {
   constructor() {
     this.ctx = null;
@@ -90,47 +90,36 @@ export class Sound {
     this.rollNode.f.frequency.setTargetAtTime(180 + level * 260, t, 0.1);
   }
 
-  pins(count = 10) {
-    const n = Math.min(14, 4 + count);
-    for (let i = 0; i < n; i++) {
-      const at = Math.random() * 0.28 * (i / n) + i * 0.012;
-      this.burst({ at, freq: 1800 + Math.random() * 2600, q: 5 + Math.random() * 6, decay: 0.06 + Math.random() * 0.12, gain: 0.35 });
-      this.tone(700 + Math.random() * 700, { type: 'triangle', at, decay: 0.07, gain: 0.12 });
-    }
-    this.burst({ freq: 900, q: 0.7, decay: 0.35, gain: 0.25 });
+  /** One pin knocked over: a hollow wooden clack and a short rattle. */
+  pin() {
+    this.burst({ freq: 2600, q: 6, decay: 0.07, gain: 0.32 });
+    this.tone(780, { type: 'triangle', decay: 0.08, gain: 0.14 });
+    for (let i = 1; i < 5; i++) this.burst({ at: 0.05 + i * 0.045 + Math.random() * 0.02, freq: 1800 + Math.random() * 1600, q: 7, decay: 0.05, gain: 0.16 / i });
   }
 
-  chime() {
-    [880, 1108.7, 1318.5, 1760].forEach((f, i) => {
-      this.tone(f, { at: i * 0.06, decay: 0.7, gain: 0.08 });
-      this.tone(f * 2, { type: 'triangle', at: i * 0.06, decay: 0.4, gain: 0.025 });
+  /** The ball crosses a gap that only looks closed. */
+  bridge() {
+    this.tone(1318.5, { decay: 0.35, gain: 0.06 });
+    this.tone(1975.5, { at: 0.04, decay: 0.3, gain: 0.035 });
+  }
+
+  /** A nearer platform picks the ball up. */
+  lift() {
+    this.tone(523.3, { slide: 1046.5, attack: 0.01, decay: 0.16, gain: 0.08 });
+    this.tone(1568, { at: 0.08, decay: 0.25, gain: 0.04 });
+  }
+
+  whoosh() { this.burst({ freq: 400, sweep: 1400, q: 1.0, decay: 0.22, gain: 0.07 }); }
+  thump(h = 1) { this.tone(140, { slide: 45, decay: 0.16, gain: Math.min(0.4, 0.16 + h * 0.06) }); this.burst({ freq: 220, type: 'lowpass', decay: 0.08, gain: 0.15 }); }
+  thud() { this.tone(110, { slide: 60, decay: 0.14, gain: 0.32 }); this.burst({ freq: 700, q: 2, decay: 0.06, gain: 0.18 }); }
+  click() { this.tone(1600, { decay: 0.025, gain: 0.04 }); }
+  fall() { this.tone(660, { slide: 140, attack: 0.02, decay: 0.7, gain: 0.07 }); }
+
+  /** Solved: a soft rising chord. */
+  win() {
+    [523.3, 659.3, 784, 1046.5].forEach((f, i) => {
+      this.tone(f, { type: 'triangle', at: 0.12 + i * 0.08, attack: 0.01, decay: 0.9, gain: 0.06 });
+      this.tone(f * 2, { at: 0.12 + i * 0.08, decay: 0.5, gain: 0.015 });
     });
-    this.burst({ freq: 7000, type: 'highpass', decay: 0.6, gain: 0.05 });
-  }
-
-  whoosh() { this.burst({ freq: 300, sweep: 1600, q: 1.2, decay: 0.28, gain: 0.18 }); }
-  thump(h = 1) { this.tone(130, { slide: 40, decay: 0.18, gain: Math.min(0.5, 0.2 + h * 0.08) }); this.burst({ freq: 200, type: 'lowpass', decay: 0.1, gain: 0.2 }); }
-  thud() { this.tone(90, { slide: 45, decay: 0.2, gain: 0.45 }); this.burst({ freq: 400, type: 'lowpass', decay: 0.15, gain: 0.35 }); }
-  ding() { this.tone(1320, { type: 'triangle', decay: 0.35, gain: 0.12 }); this.tone(1980, { decay: 0.2, gain: 0.04 }); }
-  pop() { this.tone(260, { slide: 900, decay: 0.09, gain: 0.25 }); this.burst({ freq: 3000, decay: 0.05, gain: 0.08 }); }
-  click() { this.tone(1800, { decay: 0.03, gain: 0.05 }); }
-  gutter() { this.tone(820, { slide: 180, attack: 0.02, decay: 0.9, gain: 0.08 }); }
-
-  fanfare(big = true) {
-    const notes = big ? [523.3, 659.3, 784, 1046.5] : [523.3, 659.3, 784];
-    notes.forEach((f, i) => {
-      this.tone(f, { type: 'sawtooth', at: i * 0.11, attack: 0.02, decay: 0.35, gain: 0.05 });
-      this.tone(f, { type: 'triangle', at: i * 0.11, attack: 0.02, decay: 0.45, gain: 0.08 });
-    });
-    const end = notes.length * 0.11;
-    for (const f of big ? [523.3, 659.3, 784, 1046.5] : [523.3, 784]) this.tone(f, { type: 'triangle', at: end, attack: 0.03, decay: 1.1, gain: 0.07 });
-    if (big) this.applause();
-  }
-
-  applause() {
-    for (let i = 0; i < 70; i++) {
-      const at = 0.3 + Math.random() * 2.2 * Math.sqrt(Math.random());
-      this.burst({ at, freq: 1200 + Math.random() * 1800, q: 1.5, decay: 0.03 + Math.random() * 0.04, gain: 0.12 * (1 - at / 3) });
-    }
   }
 }

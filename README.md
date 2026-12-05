@@ -2,11 +2,10 @@
 
 Very original and not to be confused with my copy cat (not the other way around) "illusion bowling".
 
-A bowling act of impossible angles. The lanes are broken into floating pieces. Turn the stage until
-the pieces line up from where you're watching. **If it looks joined, it is joined**, and the ball rolls
-straight across. Knock all ten pins down with one ball for a strike.
+A small, quiet puzzle about angles. A ball, a pin, and a few floating blocks seen from a corner.
+Turn the world until the way to the pin **looks** connected. Then it is.
 
-20 frames in two acts: *Smoke and Mirrors* and *The Escape Artist*.
+16 levels. No timer, no score: just "solved", and how many tries it took.
 
 ## Play
 
@@ -22,56 +21,71 @@ There's nothing to install or build. three.js is vendored in `vendor/`.
 
 | Action | Mouse / touch | Keyboard |
 | --- | --- | --- |
-| Turn the stage | Drag sideways, or tap the turn buttons | ← → or A / D |
-| Throw | **Throw** button | Space or Enter |
-| Restart the frame | ↻ button | R |
-| Show me the trick | 💡 button | H |
-| All frames | ☰ button | Esc |
+| Turn the world | Drag sideways, or the turn buttons | ← → or A / D |
+| Roll / stop | Round play button | Space or Enter |
+| Reset | ↻ button | R |
+| Show me the solution | Light bulb button | H |
+| Levels | Grid button | Esc |
 
-You can turn the stage while the ball is rolling. Time stops while the stage turns.
+## The rules
 
-## The rules of the trick
+The camera always sits at one of four corners and has no perspective, so a far-off block and a near
+one can line up perfectly on screen. Whatever you see from the corner you're at is what the ball
+believes:
 
-The camera always looks at the stage from one of four corners, with no perspective. From a corner, a
-ledge further back and lower down can look exactly like the next tile of the lane. When the ball
-reaches the edge of a tile:
+1. **Solid ground** holds the ball. A **real wall** bounces it straight back.
+2. **Gaps that look closed are closed.** At the edge of a tile, if the next platform looks attached
+   from here, the ball rolls across, however far away it really is, higher or lower.
+3. **Blocks that look like walls are walls.** If a block looks as if it stands at the edge in front
+   of the ball, the ball bounces off it.
+4. **A platform in front picks the ball up.** If a nearer platform covers the ball on screen, the ball
+   is on that platform now. This is checked as the ball enters a tile, halfway across it, when it
+   lands, and every time the world stops turning, even before the ball has started rolling.
+5. If nothing looks connected, the ball **drops** onto whatever is straight below, or falls off.
+6. Illusions only work while the ball is on the ground, not while it falls.
+7. **Time stops while the world turns**, so you can turn mid-roll as often as you like.
+8. Reach the pin to solve the level.
 
-1. If there is solid lane ahead, it rolls on.
-2. If a wall stands in the way, it stops dead.
-3. If the next ledge *looks* joined from the current corner, the ball crosses the gap.
-4. Otherwise it drops onto whatever is straight below, or falls into the gutter.
+## How close is this to Illusion Bowling?
 
-Bumpers turn the ball, top hats make it vanish and reappear at their twin, and a frame can spread its
-ten pins over several decks.
+I tried to match how Illusion Bowling *plays*, but I haven't played it. Everything here is
+reconstructed from public descriptions: the
+[App Store listing](https://apps.apple.com/app/id6744579956) and user reviews (summarised, for
+example, by [marlvel](https://marlvel.ai/apps/illusion-bowling)). These describe bridges across
+gaps, fake walls, sideways shifts onto other platforms, drops, illusions that only work on the ground,
+and a single pin.
+
+The exact details are my best guess: when the ball checks what it sees, the controls, the speed, what
+happens at a bounce. Some of the original's mechanics are probably missing or work differently. The
+levels, names, visual style, sound and code are all original to this project, and it isn't affiliated
+with Illusion Bowling or its developer.
 
 ## How it's made
 
-- `src/logic.js` holds the rules, with no rendering: exact visibility on the isometric triangle lattice
-  for each of the four views, the edge decision above, and a solver (Dijkstra over ball state × view)
-  that finds the strike needing the fewest quarter-turns.
-- `src/levels.js` holds the frames, built with a small path toolkit that works out where each floating
-  piece must sit so that it lines up from a chosen corner.
-- `src/ball.js` moves the ball, `src/render.js` draws the stage with three.js, `src/textures.js`
-  paints every texture on a canvas, and `src/audio.js` synthesizes every sound with WebAudio. There
-  are no image or audio files.
-- `src/main.js` runs the game: screens, turning, the "show me" demo and saved progress (in
+- `src/logic.js` holds the rules, with no rendering. Visibility is exact: on screen, the four corner
+  views tile into triangles, and a painter's sort works out which block face owns each triangle.
+  On top of that it has the edge decision, the pick-up rule and a solver: a search over
+  ball position × direction × view for the solution with the fewest quarter turns.
+- `src/levels.js` holds the levels, built with a small path toolkit that works out where each block
+  has to float so that it lines up from a given corner.
+- `src/ball.js` rolls the ball in real time and asks the rules what happens at each checkpoint.
+- `src/render.js` draws the scene with three.js and a few tiny shaders. Faces are flat and exact, so
+  illusions are seamless.
+- `src/audio.js` makes every sound with WebAudio. There are no image or audio files.
+- `src/main.js` runs the game: screens, turning, the "show me" replay and saved progress (in
   `localStorage`).
 
 ### Checks
 
 ```sh
-npm test                    # both checks below
-node tools/test-logic.mjs   # cross-checks visibility and bridges against brute-force ray casting
-node tools/check-levels.mjs --verbose   # solves every frame: it must allow a strike and need turning
-node tools/simulate.mjs     # plays every frame's solution through the real ball physics
+npm test                                # all three checks below
+node tools/test-logic.mjs               # checks visibility, edges and pick-ups against brute-force ray casting
+node tools/check-levels.mjs --verbose   # solves every level: it must be solvable and need turning
+node tools/simulate.mjs                 # replays solutions and random play through the real ball runner
 ```
 
 ## Credits
 
 - Rendering: [three.js](https://threejs.org) r171, MIT licence (`vendor/THREE-LICENSE.txt`).
-- Fonts: [Rye](https://fonts.google.com/specimen/Rye) and
-  [Barlow Semi Condensed](https://fonts.google.com/specimen/Barlow+Semi+Condensed) from Google Fonts,
-  SIL Open Font License.
-- Game design, frames, art and sound are original to this project. It belongs to the same
-  forced-perspective family as games like *Monument Valley* and *Illusion Bowling*, but it shares no
-  levels, art, names or code with them and isn't affiliated with either.
+- Font: [Manrope](https://fonts.google.com/specimen/Manrope) from Google Fonts, SIL Open Font License.
+- Game design, levels, art and sound are original to this project.

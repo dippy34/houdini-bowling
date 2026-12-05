@@ -1,137 +1,117 @@
-// Moves the ball through the world in real time, asking logic.js what happens at every tile edge.
-// Pure JS (no three.js). The game freezes time while the stage turns, so decisions always use a
-// settled view.
+// Moves the ball through the world in real time and asks logic.js what happens at each checkpoint:
+// the middle of a tile (the front half starts there), the front edge, and every time the view
+// settles. Pure JS, no three.js. Time stops while the view turns, so every rule reads a settled view.
 import { DIRS } from './logic.js';
 
 export const BALL_R = 0.3;
-const SPEED = 2.1;        // tiles per second
-const GAP_SLOW = 0.62;    // the ball eases up when it rolls toward an open edge
-const G = 20;             // gravity, tiles/s^2
-const MAX_STEPS = 400;
+const SPEED = 2.0;      // tiles per second
+const G = 20;           // gravity, tiles/s^2
+const MAX_STEPS = 60;   // tile edges before the ball gives up (it can bounce back and forth forever)
+const CONTACT = 0.5 - BALL_R - 0.01; // where the ball touches a wall standing at the edge
 
 export class BallRunner {
   /** @param emit (type, data) => void */
   constructor(world, emit) {
     this.world = world;
     this.emit = emit;
-    this.reset(0);
+    /** Optional (checkpoint) => boolean: return true to stop the clock right after a checkpoint. */
+    this.hold = null;
+    this.reset();
   }
 
-  reset(mask) {
+  reset() {
     this.block = this.world.start.block;
     this.dir = this.world.start.dir;
-    this.mask = mask;
-    this.phase = 'idle';
-    this.s = 0;
+    this.phase = 'idle'; // idle | roll | drop | fall | goal | done
+    this.s = 0;          // position along the direction of travel, -0.5 .. 0.5 from the tile middle
+    this.half = 0;       // 0 rear half, 1 front half
+    this.peeked = false;
     this.t = 0;
     this.speed = 0;
     this.steps = 0;
-    this.scale = 1;
-    this.visible = true;
     this.rolled = 0;
-    this.pending = null;
-    this.pinsAt = null;
-    this.pos = this.center(this.block);
-    this.surface = this.top(this.block);
+    this.held = false;
+    this.scale = 1;
+    this.updatePose();
   }
 
+  get rolling() { return this.phase === 'roll' || this.phase === 'drop' || this.phase === 'fall' || this.phase === 'goal'; }
+  get grounded() { return this.phase === 'idle' || this.phase === 'roll'; }
   top(b) { return this.world.blocks[b].y + 1; }
   center(b) { const k = this.world.blocks[b]; return { x: k.x + 0.5, y: k.y + 1 + BALL_R, z: k.z + 0.5 }; }
 
-  throw() {
+  roll() {
     if (this.phase !== 'idle') return;
-    this.phase = 'out';
-    this.s = 0;
-    this.speed = SPEED * 0.55;
-    this.prepareOut();
-    this.emit('throw', {});
+    this.phase = 'roll';
+    this.speed = SPEED * 0.5;
+    this.emit('roll', {});
   }
 
-  get rolling() { return this.phase !== 'idle' && this.phase !== 'done'; }
+  /** The view has settled on v: a nearer platform may pick the ball up. */
+  onView(v) {
+    if (this.grounded) this.lift(v);
+  }
 
-  prepareOut() {
-    const b = this.world.blocks[this.block];
-    const [dx, dz] = DIRS[this.dir];
-    this.wallAhead = this.world.has(b.x + dx, b.y + 1, b.z + dz);
-    this.floorAhead = this.world.has(b.x + dx, b.y, b.z + dz);
+  lift(v) {
+    const j = this.world.liftTarget(this.block, this.dir, this.half, v);
+    if (j < 0) return false;
+    const from = this.block;
+    this.block = j;
+    this.emit('lift', { from, to: j, view: v });
+    if (j === this.world.goal) this.reachGoal();
+    return true;
   }
 
   /** Advance by dt seconds of game time; `view` is the settled camera view. */
   update(dt, view) {
     this.rolled = 0;
     let guard = 0;
-    while (dt > 1e-6 && this.rolling && guard++ < 16) dt = this.advance(dt, view);
+    while (dt > 1e-6 && this.rolling && !this.held && guard++ < 32) dt = this.advance(dt, view);
     this.updatePose();
   }
 
+  /** Let the clock run again after a hold. */
+  release() { this.held = false; }
+
   advance(dt, view) {
-    const target = SPEED * (this.phase === 'out' && !this.floorAhead && !this.wallAhead ? GAP_SLOW : 1);
-    this.speed += (target - this.speed) * (1 - Math.exp(-dt * 5));
-    const v = this.speed;
     switch (this.phase) {
-      case 'out': {
-        const limit = this.wallAhead ? 0.5 - BALL_R - 0.01 : 0.5;
-        const need = (limit - this.s) / v;
+      case 'roll': {
+        this.speed += (SPEED - this.speed) * (1 - Math.exp(-dt * 4));
+        const v = this.speed;
+        const target = this.half === 0 ? 0 : this.peeked ? 0.5 : CONTACT;
+        const need = Math.max(0, (target - this.s) / v);
         if (dt < need) { this.s += v * dt; this.rolled += v * dt; return 0; }
-        this.s = limit; this.rolled += v * need;
-        this.atEdge(view);
+        this.rolled += target - this.s;
+        this.s = target;
+        if (this.half === 0) this.atMiddle(view);
+        else if (!this.peeked) this.atContact(view);
+        else this.atEdge(view);
         return dt - need;
-      }
-      case 'in': {
-        const stop = this.pending && this.pending.events.some((e) => e.type === 'hat') ? -0.3 : 0;
-        if (this.pinsAt !== null && this.s >= -0.32) this.firePins();
-        const need = (stop - this.s) / v;
-        if (dt < need) { this.s += v * dt; this.rolled += v * dt; if (this.pinsAt !== null && this.s >= -0.32) this.firePins(); return 0; }
-        this.s = stop; this.rolled += v * need;
-        this.atCenter();
-        return dt - need;
-      }
-      case 'bounce': {
-        // roll back toward the middle of the tile and stop
-        this.t += dt;
-        const k = Math.min(1, this.t / 0.6);
-        const ease = 1 - (1 - k) ** 3;
-        const prev = this.s;
-        this.s = this.bounceFrom * (1 - ease) + 0.05 * ease;
-        this.rolled += prev - this.s;
-        if (k >= 1) this.finish('wall');
-        return 0;
       }
       case 'drop': {
         this.t += dt;
-        const k = Math.min(1, this.t / this.dropTime);
-        if (k >= 1) {
-          this.block = this.dropTo;
-          this.emit('land', { block: this.block, height: this.dropHeight });
-          this.enterTile(true);
-          return dt - (this.t - this.dropTime);
-        }
-        return 0;
+        if (this.t < this.dropTime) return 0;
+        const extra = this.t - this.dropTime;
+        this.block = this.dropTo;
+        this.phase = 'roll';
+        this.s = 0;
+        this.half = 0;
+        this.emit('land', { block: this.block, height: this.dropHeight });
+        this.enter(view);
+        return extra;
       }
       case 'fall': {
         this.t += dt;
-        if (this.t > 1.5) this.finish('gutter');
+        if (this.t > 1.2) this.finish('fall');
         return 0;
       }
-      case 'hatIn': {
-        this.t += dt;
-        if (this.t >= 0.3) {
-          const from = this.block;
-          this.block = this.pending.pos;
-          this.phase = 'hatOut';
-          this.t = 0;
-          this.emit('hatOut', { from, to: this.block });
-        }
-        return 0;
-      }
-      case 'hatOut': {
-        this.t += dt;
-        if (this.t >= 0.36) {
-          this.phase = 'out';
-          this.s = 0.3;
-          this.pending = null;
-          this.prepareOut();
-        }
+      case 'goal': {
+        // roll on into the pin and come to rest just past it
+        this.speed = Math.max(0.25, this.speed - this.decel * dt);
+        const step = Math.min(this.speed * dt, this.goalAt - this.s);
+        this.s += step;
+        this.rolled += step;
+        if (this.s >= this.goalAt - 1e-6) this.finish('goal');
         return 0;
       }
       default:
@@ -139,27 +119,36 @@ export class BallRunner {
     }
   }
 
-  atEdge(view) {
-    if (this.wallAhead) {
-      this.phase = 'bounce';
-      this.bounceFrom = this.s;
-      this.t = 0;
-      this.emit('wall', { block: this.block });
-      return;
-    }
+  atMiddle(view) {
+    this.half = 1;
+    this.peeked = false;
+    this.lift(view);
+    if (this.phase === 'roll') this.checkpoint('mid');
+  }
+
+  // A wall standing at the edge stops the ball as it touches it; anything else waits for the edge.
+  atContact(view) {
+    this.peeked = true;
     const res = this.world.decide(this.block, this.dir, view);
+    if (res.kind === 'wall') this.bounce(res);
+  }
+
+  atEdge(view) {
+    const res = this.world.decide(this.block, this.dir, view);
+    if (res.kind === 'wall') { this.bounce(res); return; }
     const from = this.block;
-    this.emit('decide', { kind: res.kind, view });
     if (res.kind === 'roll' || res.kind === 'bridge') {
       this.block = res.to;
+      this.s = -0.5;
+      this.half = 0;
       if (res.kind === 'bridge') this.emit('bridge', { from, to: res.to, dir: this.dir, view });
-      this.enterTile(false);
+      this.enter(view);
     } else if (res.kind === 'drop') {
       const c = this.center(res.to);
       this.dropFrom = { ...this.pos };
       this.dropTo = res.to;
       this.dropHeight = this.dropFrom.y - c.y;
-      this.dropTime = Math.max(0.22, Math.sqrt((2 * this.dropHeight) / G));
+      this.dropTime = Math.max(0.2, Math.sqrt((2 * this.dropHeight) / G));
       this.phase = 'drop';
       this.t = 0;
       this.emit('drop', { from, to: res.to });
@@ -172,56 +161,52 @@ export class BallRunner {
     }
   }
 
-  enterTile(landed) {
+  bounce(res) {
+    this.dir = (this.dir + 2) % 4;
+    this.s = -this.s;
+    this.half = 0;
+    this.peeked = false;
+    this.speed *= 0.9;
     this.steps++;
-    this.pending = this.world.arrive(this.block, this.dir, this.mask);
-    this.mask = this.pending.mask;
-    const pins = this.pending.events.find((e) => e.type === 'pins');
-    this.pinsAt = pins ? pins.deck : null;
-    this.emit('step', { block: this.block });
-    if (landed) {
-      this.s = 0;
-      if (this.pinsAt !== null) this.firePins();
-      this.atCenter();
-    } else {
-      this.phase = 'in';
-      this.s = -0.5;
-    }
-  }
-
-  firePins() {
-    const deck = this.pinsAt;
-    this.pinsAt = null;
-    this.emit('pins', { deck, dir: this.dir });
-  }
-
-  atCenter() {
-    const res = this.pending;
+    this.emit('wall', { block: this.block, virtual: res.virtual, by: res.by });
     if (this.steps > MAX_STEPS) { this.finish('tired'); return; }
-    for (const e of res.events) if (e.type === 'turn') this.emit('turn', { block: this.block, from: e.from, to: e.to });
-    this.dir = res.dir;
-    if (res.events.some((e) => e.type === 'hat')) {
-      this.phase = 'hatIn';
-      this.t = 0;
-      this.emit('hatIn', { block: this.block });
-      return;
-    }
-    this.pending = null;
-    this.phase = 'out';
-    this.s = 0;
-    this.prepareOut();
+    this.checkpoint('edge');
+  }
+
+  // the ball has just arrived on a tile (rear half)
+  enter(view) {
+    this.steps++;
+    this.emit('step', { block: this.block });
+    if (this.block === this.world.goal) { this.reachGoal(); return; }
+    this.lift(view);
+    if (this.phase !== 'roll') return;
+    if (this.steps > MAX_STEPS) { this.finish('tired'); return; }
+    this.checkpoint('edge');
+  }
+
+  checkpoint(type) {
+    this.lastCheckpoint = type;
+    if (this.hold && this.hold(type)) this.held = true;
+  }
+
+  reachGoal() {
+    this.phase = 'goal';
+    this.half = this.s > 0 ? 1 : 0;
+    this.goalAt = Math.min(0.42, Math.max(0.12, this.s + 0.12));
+    this.speed = Math.max(this.speed, 0.9);
+    this.decel = (this.speed * this.speed) / (2 * (this.goalAt - this.s));
+    this.emit('goal', { block: this.block, dir: this.dir });
   }
 
   finish(reason) {
     this.phase = 'done';
-    this.emit('end', { reason, mask: this.mask });
+    this.emit('end', { reason });
   }
 
   updatePose() {
     const c = this.center(this.block);
     const [dx, dz] = DIRS[this.dir];
     this.scale = 1;
-    this.visible = true;
     this.surface = this.top(this.block);
     switch (this.phase) {
       case 'drop': {
@@ -229,10 +214,9 @@ export class BallRunner {
         const to = this.center(this.dropTo);
         this.pos = {
           x: this.dropFrom.x + (to.x - this.dropFrom.x) * k,
-          y: this.dropFrom.y - 0.5 * G * (k * this.dropTime) ** 2,
+          y: Math.max(to.y, this.dropFrom.y - 0.5 * G * (k * this.dropTime) ** 2),
           z: this.dropFrom.z + (to.z - this.dropFrom.z) * k,
         };
-        this.pos.y = Math.max(this.pos.y, to.y);
         this.surface = this.top(this.dropTo);
         this.rolled = 0;
         break;
@@ -241,28 +225,13 @@ export class BallRunner {
         const t = this.t, h = this.fallSpeed * 0.8;
         this.pos = { x: this.fallFrom.x + dx * h * t, y: this.fallFrom.y - 0.5 * G * t * t, z: this.fallFrom.z + dz * h * t };
         this.surface = null;
-        this.scale = Math.max(0.2, 1 - t * 0.3);
+        this.scale = Math.max(0.2, 1 - t * 0.35);
         this.rolled = 0;
-        break;
-      }
-      case 'hatIn': {
-        const k = Math.min(1, this.t / 0.3);
-        const s = -0.3 + 0.3 * k;
-        this.pos = { x: c.x + dx * s, y: c.y + Math.sin(Math.PI * k) * 0.55 + k * 0.15, z: c.z + dz * s };
-        this.scale = 1 - k * k;
-        break;
-      }
-      case 'hatOut': {
-        const k = Math.min(1, this.t / 0.36);
-        const s = 0.3 * k;
-        this.pos = { x: c.x + dx * s, y: c.y + Math.sin(Math.PI * k) * 0.6, z: c.z + dz * s };
-        this.scale = Math.min(1, 0.2 + k * 1.1);
         break;
       }
       default:
         this.pos = { x: c.x + dx * this.s, y: c.y, z: c.z + dz * this.s };
     }
-    const sign = this.phase === 'bounce' ? -1 : 1;
-    this.move = { x: dx * this.rolled * sign, z: dz * this.rolled * sign };
+    this.move = { x: dx * this.rolled, z: dz * this.rolled };
   }
 }
