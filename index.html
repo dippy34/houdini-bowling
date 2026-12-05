@@ -13,7 +13,7 @@
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
 </head>
 <body class="screen-home">
-  <canvas id="view" aria-label="The puzzle. Drag sideways to turn it."></canvas>
+  <canvas id="view" aria-label="The puzzle. Drag sideways to turn it, up or down to tilt it."></canvas>
 
   <!-- home -->
   <section id="home" class="home" aria-label="Houdini Bowling">
@@ -36,7 +36,7 @@
         <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
       </button>
       <h2>Levels</h2>
-      <span id="solved-count" class="count">0 / 16</span>
+      <span id="solved-count" class="count">0 / 20</span>
     </header>
     <div id="grid" class="grid"></div>
   </section>
@@ -64,9 +64,15 @@
     <button id="btn-left" class="turn" aria-label="Turn left">
       <svg viewBox="0 0 24 24"><path d="M19 13.5A7.5 7.5 0 0 0 6.2 8.2M5.5 4v4.5H10"/></svg>
     </button>
+    <button id="btn-up" class="turn tilt" aria-label="Tilt up: look from above">
+      <svg viewBox="0 0 24 24"><path d="M7 14l5-5 5 5"/></svg>
+    </button>
     <button id="btn-roll" class="roll" aria-label="Roll">
       <svg viewBox="0 0 24 24" class="go"><path d="M8 5.5v13l10.5-6.5z"/></svg>
       <svg viewBox="0 0 24 24" class="stop"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+    </button>
+    <button id="btn-down" class="turn tilt" aria-label="Tilt down: look from the corner" disabled>
+      <svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
     </button>
     <button id="btn-right" class="turn" aria-label="Turn right">
       <svg viewBox="0 0 24 24"><path d="M5 13.5a7.5 7.5 0 0 1 12.8-5.3M18.5 4v4.5H14"/></svg>

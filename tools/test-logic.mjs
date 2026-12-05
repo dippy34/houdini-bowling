@@ -1,7 +1,8 @@
-// Checks the rules in logic.js against brute-force ray casting, on random stages in all four views:
-// which face is visible in every screen triangle, what the ball sees at every open edge (a bridge,
-// a virtual wall, or nothing), and which platform picks the ball up. Run: node tools/test-logic.mjs
-import { World, VIEWS, FACE_TOP, FACE_X, FACE_Z } from '../src/logic.js';
+// Checks the rules in logic.js against brute-force ray casting, on random stages in all four corner
+// views and the four views from straight above: which face is visible in every screen triangle,
+// what the ball sees at every open edge (a bridge, a virtual wall, or nothing), and which platform
+// picks the ball up. Run: node tools/test-logic.mjs
+import { World, VIEWS, FACE_TOP, FACE_X, FACE_Z, viewDist, isTop } from '../src/logic.js';
 
 let seed = 12345;
 const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
@@ -27,7 +28,14 @@ function cast(world, v, px, py, pz) {
 }
 
 let checked = 0, bad = 0;
-const tally = { bridge: 0, wall: 0, hidden: 0, lift: 0 };
+const tally = { bridge: 0, wall: 0, hidden: 0, lift: 0, topBridge: 0, topHidden: 0, topLift: 0 };
+
+// moves between views: quarter turns plus tilts
+for (const [a, b, want] of [[0, 0, 0], [0, 1, 1], [0, 2, 2], [0, 3, 1], [0, 4, 1], [0, 5, 2], [0, 6, 3], [1, 7, 3], [4, 6, 2], [7, 4, 1], [6, 2, 1]]) {
+  checked++;
+  if (viewDist(a, b) !== want || viewDist(b, a) !== want) { bad++; console.log('viewDist', a, b, viewDist(a, b), 'want', want); }
+}
+for (let v = 0; v < 8; v++) { checked++; if (isTop(v) !== v >= 4) { bad++; console.log('isTop', v); } }
 for (let trial = 0; trial < 60; trial++) {
   const blocks = [], seen = new Set();
   const n = 5 + Math.floor(rand() * 40);
@@ -128,6 +136,47 @@ for (let trial = 0; trial < 60; trial++) {
       });
     }
   }
+
+  // straight down: a ray along -y meets the top of the highest block in its column, whatever the yaw
+  const castDown = (px, pz) => {
+    let best = -Infinity, hit;
+    for (const b of world.blocks) {
+      if (px > b.x && px < b.x + 1 && pz > b.z && pz < b.z + 1 && b.y > best) { best = b.y; hit = b.i * 4 + FACE_TOP; }
+    }
+    return hit;
+  };
+  for (let v = 4; v < 8; v++) {
+    const ill = world.illusions(v);
+    const bridges = new Set(ill.filter((e) => e.kind === 'bridge').map((e) => `${e.from}>${e.dir}>${e.to}`));
+    checked++;
+    if (ill.some((e) => e.kind === 'wall')) { bad++; console.log('a fake wall seen from straight above', trial, v); }
+    for (const a of world.blocks) {
+      if (!world.freeTop(a.i)) continue;
+      dirs.forEach(([dx, dz], d) => {
+        for (const half of [0, 1]) {
+          const sgn = half ? 1 : -1;
+          const hit = castDown(a.x + 0.5 + sgn * 0.25 * dx, a.z + 0.5 + sgn * 0.25 * dz);
+          const want = hit !== undefined && hit >> 2 !== a.i ? hit >> 2 : -1;
+          const got = world.liftTarget(a.i, d, half, v);
+          checked++;
+          if (want >= 0) tally.topLift++;
+          if (got !== want) { bad++; if (bad < 20) console.log('lift from above', trial, v, a, d, half, 'want', want, 'got', got); }
+        }
+        if (world.has(a.x + dx, a.y + 1, a.z + dz) || world.has(a.x + dx, a.y, a.z + dz)) return;
+        const ex = a.x + 0.5 + dx * 0.5, ez = a.z + 0.5 + dz * 0.5;
+        const inside = castDown(ex - dx * 0.05, ez - dz * 0.05);
+        const across = castDown(ex + dx * 0.05, ez + dz * 0.05);
+        const want = inside !== top(a.i) ? 'hidden' : across !== undefined ? `bridge:${across >> 2}` : 'open';
+        const look = world.edgeLook(a.i, d, v);
+        const got = look.kind === 'bridge' ? `bridge:${look.to}` : look.kind === 'wall' ? `wall:${look.by}` : look.kind;
+        checked++;
+        if (want.startsWith('bridge')) tally.topBridge++; else if (want === 'hidden') tally.topHidden++;
+        if (got !== want) { bad++; if (bad < 20) console.log('edge from above', trial, v, a, d, 'want', want, 'got', got); }
+        if (look.kind === 'bridge' && !bridges.has(`${a.i}>${d}>${look.to}`)) { bad++; console.log('bridge from above missing from illusions()', trial, v, a, d); }
+      });
+    }
+  }
 }
-console.log(`${checked} checks (edges seen as bridges ${tally.bridge}, walls ${tally.wall}, hidden ${tally.hidden}; lifts ${tally.lift}), ${bad} failures`);
+console.log(`${checked} checks (corner views: edges seen as bridges ${tally.bridge}, walls ${tally.wall}, hidden ${tally.hidden}; lifts ${tally.lift}.` +
+  ` From above: bridges ${tally.topBridge}, hidden ${tally.topHidden}, lifts ${tally.topLift}), ${bad} failures`);
 process.exit(bad ? 1 : 0);

@@ -1,12 +1,15 @@
-// The stage: an orthographic camera at one of four corners, flat three-tone blocks, the ball and
-// the pin. Everything is drawn with a few tiny shaders so the look stays flat and exact: an
-// illusion only works if a far tile and a near tile are the same colour on screen.
+// The stage: an orthographic camera at one of four corners, or tilted up to look straight down;
+// flat three-tone blocks, the ball and the pin. Everything is drawn with a few tiny shaders so the
+// look stays flat and exact: an illusion only works if a far tile and a near tile are the same
+// colour on screen.
 import * as THREE from 'three';
-import { DIRS, VIEWS } from './logic.js';
+import { DIRS, VIEWS, isTop } from './logic.js';
 import { BALL_R } from './ball.js';
 
-const PITCH = Math.asin(1 / Math.sqrt(3)); // true isometric: the camera looks along -(sx, 1, sz)
-export const viewYaw = (v) => Math.atan2(VIEWS[v].sz, VIEWS[v].sx);
+export const ISO_PITCH = Math.asin(1 / Math.sqrt(3)); // true isometric: the camera looks along -(sx, 1, sz)
+export const TOP_PITCH = Math.PI / 2;                  // straight down
+export const viewYaw = (v) => Math.atan2(VIEWS[v & 3].sz, VIEWS[v & 3].sx);
+export const viewPitch = (v) => (isTop(v) ? TOP_PITCH : ISO_PITCH);
 /** Signed smallest difference between two angles. */
 export const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
@@ -74,7 +77,8 @@ const ROUND_FRAG = /* glsl */`
       vec3 o = normalize(vO); // three finger holes, so the roll can be seen
       m = max(spot(o, vec3(-0.25, 0.85, 0.46), 0.19), max(spot(o, vec3(0.25, 0.85, 0.46), 0.19), spot(o, vec3(0.0, 0.5, 0.87), 0.22)));
     } else {
-      m = max(band(vO.y, 0.292, 0.318), band(vO.y, 0.335, 0.350));
+      // two bands round the neck and a cap on the head, so the pin still shows from straight above
+      m = max(max(band(vO.y, 0.292, 0.318), band(vO.y, 0.335, 0.350)), band(vO.y, 0.404, 1.0));
     }
     c = mix(c, uMark, m);
     c += pow(max(dot(n, normalize(uLight + uEye)), 0.0), 48.0) * uGloss;
@@ -91,6 +95,7 @@ export class Stage {
     this.scene = new THREE.Scene();
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 500);
     this.yaw = viewYaw(0);
+    this.pitch = ISO_PITCH;
     this.center = new THREE.Vector3();
     this.corners = [];
     this.fit = null; // smoothed framing {s, cx, cy}
@@ -255,10 +260,12 @@ export class Stage {
   }
 
   updateCamera(dt) {
-    const dir = new THREE.Vector3(Math.cos(this.yaw) * Math.cos(PITCH), Math.sin(PITCH), Math.sin(this.yaw) * Math.cos(PITCH));
+    const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw), cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
+    const dir = new THREE.Vector3(cy * cp, sp, sy * cp);
     const cam = this.camera;
     cam.position.copy(this.center).addScaledVector(dir, 120);
-    cam.up.copy(UP);
+    // screen-up is the world's up leaned away from the camera, so it stays defined looking straight down
+    cam.up.set(-cy * sp, cp, -sy * sp);
     cam.lookAt(this.center);
     cam.updateMatrixWorld();
     const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);

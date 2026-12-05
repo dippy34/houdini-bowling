@@ -11,12 +11,17 @@
 //   { vwall: v, k }   a block that, from view v, looks like it stands at the edge; the ball bounces
 //   { lift: v, k }    a platform k units nearer to view v's camera, covering this tile from there;
 //                     the route continues on it
+//   { climb: k }      the next tile floats k (2 or more) units up in the next column: only the view
+//                     from straight above, where heights don't show, joins the two
+//   { rise: k }       a platform floats k (2 or more) units straight above this tile: seen from above
+//                     it covers the ball, and the route continues on it
 //   { pin: true }     the pin stands on this tile
 //   { at: [x,y,z] }   carry on from another tile; { dir: '+x' } faces another way (no blocks)
 //   { fork: [...] }   a side route (usually a decoy), laid out with the same steps
 //
-// tools/check-levels.mjs solves every level and checks that each one can be solved, and that it
-// needs the view to be turned.
+// tools/check-levels.mjs solves every level and checks that each one can be solved, that it needs
+// the view to be turned, and that the view from above is needed where a level says so (needsTop)
+// and is no shortcut anywhere else.
 import { VIEWS, DIRS, dirIndex, DIR_NAMES } from './logic.js';
 
 const flip = (d) => DIR_NAMES[(dirIndex(d) + 2) % 4];
@@ -69,6 +74,15 @@ function build(meta, fn) {
           const { sx, sz } = VIEWS[s.lift], k = s.k ?? 1;
           if (k <= 0) throw new Error(`${meta.name}: a lift must come toward the camera (k > 0)`);
           x += k * sx; y += k; z += k * sz;
+          L.block(x, y, z);
+        } else if ('climb' in s) {
+          // one unit up would be a real wall; two or more is a separate platform
+          if (!(s.climb >= 2)) throw new Error(`${meta.name}: a climb must go at least 2 units up`);
+          x += dx; y += s.climb; z += dz;
+          L.block(x, y, z);
+        } else if ('rise' in s) {
+          if (!(s.rise >= 2)) throw new Error(`${meta.name}: a platform 1 unit up would sit on the tile`);
+          y += s.rise;
           L.block(x, y, z);
         } else if ('pin' in s) {
           L.pin([x, y, z]);
@@ -160,6 +174,21 @@ add({
 });
 
 add({
+  id: 'from-above', name: 'From above', view: 1, needsTop: true,
+  tip: 'Drag up or down to tilt. From straight above, heights don\'t show.',
+  after: 'From above, those two platforms touched. From the side they were three floors apart.',
+}, (L) => {
+  L.path([0, 0, 0], '+x', [2, { climb: 3 }, 2, { pin: true }]);
+});
+
+add({
+  id: 'overhead', name: 'Overhead', view: 1, needsTop: true,
+  tip: 'Seen from above, a platform overhead covers the ball and picks it up.',
+}, (L) => {
+  L.path([0, 0, 0], '+x', [1, { gap: 0, k: 1 }, 1, { rise: 3 }, 2, { pin: true }]);
+});
+
+add({
   id: 'up-and-back', name: 'Up and back', view: 1,
   tip: 'Some paths only work on the way back.',
 }, (L) => {
@@ -189,6 +218,12 @@ add({
 });
 
 add({
+  id: 'stepping-stones', name: 'Stepping stones', view: 2, needsTop: true,
+}, (L) => {
+  L.path([0, 0, 0], '+x', [1, { climb: 2 }, { climb: 2 }, 1, { gap: 2, k: -2 }, 2, { pin: true }]);
+});
+
+add({
   id: 'elevator', name: 'Elevator', view: 1,
 }, (L) => {
   L.path([0, 0, 0], '+x', [1, { lift: 3, k: 1 }, 1, { lift: 0, k: 1 }, 2, { pin: true }]);
@@ -208,6 +243,12 @@ add({
   L.path([0, 0, 0], '+x', [
     1, { gap: 0, k: 1 }, 1, { vwall: 1, k: -2 }, 1, { gap: 0, k: -1 }, 1, { fork: [{ gap: 3, k: -1 }, 1] }, { gap: 0, k: -1 }, 1, { pin: true },
   ]);
+});
+
+add({
+  id: 'rooftops', name: 'Rooftops', view: 0, needsTop: true,
+}, (L) => {
+  L.path([0, 0, 0], '+x', [1, { climb: 3 }, 1, { vwall: 1, k: -2 }, 1, { gap: 0, k: -2 }, 1, { pin: true }]);
 });
 
 export default LEVELS;

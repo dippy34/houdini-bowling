@@ -1,9 +1,9 @@
 {
   "name": "houdini-bowling",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
-  "description": "A minimal forced-perspective puzzle: turn the world until the way to the pin looks connected.",
+  "description": "A minimal forced-perspective puzzle: turn and tilt the world until the way to the pin looks connected.",
   "scripts": {
     "test": "node tools/test-logic.mjs && node tools/check-levels.mjs && node tools/simulate.mjs",
     "serve": "python3 -m http.server 8000"

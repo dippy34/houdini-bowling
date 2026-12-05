@@ -271,7 +271,7 @@ body:not(.screen-home) .home { opacity: 0; visibility: hidden; transition: opaci
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 26px;
+  gap: 18px;
   padding: 0 16px calc(26px + var(--safe-bottom));
   pointer-events: none;
 }
@@ -291,6 +291,8 @@ body:not(.screen-home) .home { opacity: 0; visibility: hidden; transition: opaci
 .turn:hover { background: rgba(251, 250, 248, 0.95); }
 .turn:active, .turn.pressed { transform: scale(0.92); }
 .turn:disabled { opacity: 0.3; cursor: default; }
+.tilt { width: 46px; height: 46px; }
+.tilt svg { width: 22px; height: 22px; }
 
 .roll {
   width: 68px;
@@ -372,8 +374,21 @@ body.demo .turn, body.demo #btn-reset, body.demo #btn-hint { opacity: 0.3; point
 
 .noscript { position: fixed; inset: 0; display: grid; place-items: center; margin: 0; }
 
+@media (max-width: 380px) {
+  .controls { gap: 12px; padding-left: 12px; padding-right: 12px; }
+  .turn { width: 50px; height: 50px; }
+  .tilt { width: 42px; height: 42px; }
+  .roll { width: 64px; height: 64px; }
+}
+
+@media (max-width: 340px) {
+  .controls { gap: 9px; }
+  .turn { width: 48px; height: 48px; }
+  .tilt { width: 40px; height: 40px; }
+  .roll { width: 60px; height: 60px; }
+}
+
 @media (max-width: 360px) {
-  .controls { gap: 18px; }
   .title { gap: 7px; padding-left: 2px; }
   #lvl-name, #lvl-no { font-size: 14px; }
   .grid { gap: 16px 8px; }
@@ -383,7 +398,7 @@ body.demo .turn, body.demo #btn-reset, body.demo #btn-hint { opacity: 0.3; point
 @media (min-width: 720px) {
   .hud { padding: calc(16px + var(--safe-top)) 20px 0; }
   .tip { top: calc(70px + var(--safe-top)); font-size: 15px; }
-  .controls { gap: 30px; padding-bottom: calc(34px + var(--safe-bottom)); }
+  .controls { gap: 24px; padding-bottom: calc(34px + var(--safe-bottom)); }
 }
 
 @media (prefers-reduced-motion: reduce) {
