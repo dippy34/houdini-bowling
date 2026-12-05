@@ -162,4 +162,100 @@ add(0, {
   ]);
 });
 
+// ───────────────────────────── Act II: The Escape Artist ─────────────────────────────
+
+add(1, {
+  id: 'walking-through-a-wall', name: 'Walking Through a Wall', view: 0,
+  tip: 'A lane that runs into a wall stops the ball dead. Find the one that slips past it.',
+}, (L) => {
+  L.path([0, 0, 0], '+x', [2, { fork: [{ gap: 0, k: 1 }] }, { gap: 1, k: -1 }, 3, { pins: 10 }]);
+  L.box(5, 1, -1, 5, 2, 1); // the wall the decoy ledge runs into
+});
+
+add(1, {
+  id: 'milk-can', name: 'The Milk Can', view: 1,
+  tip: 'Dropped into the can, the only way out is up. Not every ledge leads out.',
+}, (L) => {
+  L.path([0, 3, 0], '+x', [
+    1, { drop: 3 }, 1, { fork: [{ gap: 3, k: 1 }, 2] }, { gap: 0, k: 2 }, 1, { gap: 3, k: 1 }, 1, { pins: 10 },
+  ]);
+  L.lane(2, 1, -1, '+x', 2); // the can's walls
+  L.lane(2, 1, 1, '+x', 2);
+  L.box(1, 0, 0, 1, 2, 0);
+});
+
+add(1, {
+  id: 'metamorphosis', name: 'Metamorphosis', view: 2,
+  tip: 'The top hat sends the ball round again. Ten pins need both laps.',
+}, (L) => {
+  L.path([0, 0, 0], '+x', [
+    2, { fork: [{ gap: 3, k: 1 }, 2, { pins: 6 }] }, { gap: 0, k: 1 }, 1, { pins: 4 }, 1, { hat: [-1, 0, 0] },
+  ]);
+});
+
+add(1, {
+  id: 'straitjacket', name: 'Straitjacket', view: 2,
+  tip: 'Every bumper changes which corner you need. Think one turn ahead.',
+}, (L) => {
+  L.path([0, 0, 0], '+x', [
+    1, { turn: '+z' }, 1, { fork: [{ gap: 3, k: -1 }, 2] }, { gap: 1, k: 1 }, { turn: '+x' }, 1,
+    { gap: 3, k: 1 }, { turn: '+z' }, 1, { gap: 0, k: 1 }, 1, { pins: 10 },
+  ]);
+});
+
+add(1, {
+  id: 'vanishing-elephant', name: 'The Vanishing Elephant', view: 0,
+  tip: 'Some routes hide behind the scenery. Turn the stage to find them.',
+}, (L) => {
+  L.path([0, 2, 0], '+x', [1, { gap: 2, k: -2 }, 3, { gap: 0, k: 1 }, 1, { pins: 10 }]);
+  L.box(3, 0, 3, 6, 2, 4); // the elephant
+});
+
+add(1, {
+  id: 'buried-alive', name: 'Buried Alive', view: 0,
+  tip: 'Four pins at the bottom, six back at the top.',
+}, (L) => {
+  L.path([0, 5, 0], '+x', [
+    1, { drop: 2 }, 1, { gap: 1, k: -2 }, 1, { pins: 4 }, 1, { gap: 0, k: 2 }, 1, { turn: '-z' }, 1, { gap: 3, k: 2 }, 1, { pins: 6 },
+  ]);
+});
+
+add(1, {
+  id: 'water-torture-cell', name: 'Water Torture Cell', view: 3,
+  tip: 'Down, down, and back up for air. Turning too early is as bad as too late.',
+}, (L) => {
+  L.path([0, 4, 0], '+x', [1, { gap: 1, k: -2 }, 1, { fork: [{ gap: 0, k: 2 }, 1] }, { gap: 2, k: -1 }, 1, { gap: 0, k: 3 }, 1, { pins: 10 }]);
+});
+
+add(1, {
+  id: 'spirit-cabinet', name: 'Spirit Cabinet', view: 3,
+  tip: 'Two pairs of hats. Watch where each one sends the ball.',
+}, (L) => {
+  L.path([0, 0, 0], '+x', [
+    1, { hat: [6, 2, -2] }, 1, { gap: 1, k: -1 }, { turn: '-z' }, 1, { pins: 5 }, 1, { hat: [0, 3, 4] }, 1,
+    { gap: 3, k: 1 }, 1, { pins: 5 },
+  ]);
+});
+
+add(1, {
+  id: 'needle-trick', name: 'The Needle Trick', view: 2,
+  tip: 'A spiral of needles. Keep turning the same way.',
+}, (L) => {
+  L.path([0, 0, 0], '+x', [
+    1, { gap: 0, k: 1 }, { turn: '+z' }, { gap: 1, k: 1 }, { turn: '-x' }, { gap: 2, k: 1 }, { turn: '-z' },
+    { gap: 3, k: 1 }, { turn: '+x' }, { gap: 0, k: 1 }, 1, { pins: 10 },
+  ]);
+});
+
+add(1, {
+  id: 'great-escape', name: 'The Great Escape', view: 1,
+  tip: 'The final escape: three decks, one ball, and every trap from tonight.',
+}, (L) => {
+  L.path([0, 0, 0], '+x', [
+    1, { pins: 3 }, 1, { fork: [{ gap: 3, k: 1 }, 1] }, { gap: 0, k: 1 }, { turn: '+z' }, { gap: 1, k: 1 }, 1, { pins: 3 }, 1,
+    { fork: [{ gap: 2, k: -1 }, 1] }, { drop: 2 }, { turn: '-x' }, 1, { gap: 2, k: 1 }, { hat: [4, 4, -3] }, 1,
+    { fork: [{ gap: 2, k: 1 }, 1] }, { gap: 1, k: 1 }, 1, { pins: 4 },
+  ]);
+});
+
 export default LEVELS;

@@ -525,7 +525,7 @@ function press(id) {
   setTimeout(() => b.classList.remove('pressed'), 120);
 }
 
-// a small handle for automated checks (tools/playtest.mjs)
+// a small handle for automated browser checks (Playwright)
 window.__hb = {
   get state() {
     return { screen: game.screen, index: game.index, phase: game.phase, view: game.view, throws: game.throws, mask: game.mask, demo: !!game.demo, turning: !!game.turn, demoResults: game.demoResults };

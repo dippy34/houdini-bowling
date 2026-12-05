@@ -75,10 +75,10 @@ body.playing .curtain.right { transform: translateX(calc(100% - var(--cw))); }
   background: linear-gradient(180deg, rgba(18, 4, 10, 0.85), rgba(18, 4, 10, 0));
   transition: opacity 0.4s;
 }
-.frame-label { display: flex; flex-direction: column; line-height: 1.1; flex: 1; }
-.frame-label span { font-size: 13px; color: rgba(247, 236, 214, 0.7); }
+.frame-label { display: flex; flex-direction: column; line-height: 1.1; flex: 1; min-width: 0; }
+.frame-label span { font-size: 13px; color: rgba(247, 236, 214, 0.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .frame-label strong { font: 400 clamp(17px, 2.4vw, 22px)/1.1 var(--display); color: var(--gold-hi); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tally { display: flex; gap: 12px; align-items: center; font-size: 15px; white-space: nowrap; }
+.tally { display: flex; flex: none; gap: 12px; align-items: center; font-size: 15px; white-space: nowrap; }
 .tally-item { display: inline-flex; align-items: center; gap: 4px; color: rgba(247, 236, 214, 0.75); }
 .tally-item b { color: var(--cream); font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .pin-ico { width: 16px; height: 16px; fill: var(--cream); }
@@ -172,15 +172,25 @@ body.on-title #title, body.on-levels #levels { display: flex; }
   border: 3px solid var(--gold); border-radius: 22px; text-align: center;
   box-shadow: 0 0 0 6px #3b0a12, 0 0 0 8px var(--gold-lo), 0 24px 60px rgba(0, 0, 0, 0.7);
 }
+/* A ring of bulbs: an 18px grid of lamps, cut down to an 18px border so each lamp sits in the middle of it.
+   'round' fits a whole number of lamps along each side; two sets take turns to light up. */
 .bulbs {
-  position: absolute; inset: 7px; border-radius: 16px; padding: 9px; pointer-events: none;
-  background: radial-gradient(circle, #fffbe6 0 2.5px, #f6c25a 3.5px, rgba(246, 194, 90, 0.25) 5px, transparent 6.5px) 0 0 / 20px 20px;
+  position: absolute; inset: 5px; border-radius: 16px; padding: 18px; pointer-events: none;
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-  animation: chase 0.9s steps(2) infinite;
+  --lamp: #fffbe6 0 2.5px, #f6c25a 3.5px, rgba(246, 194, 90, 0.25) 5px, transparent 6.5px;
 }
-@keyframes chase { to { background-position: 10px 10px; } }
+.bulbs::before, .bulbs::after {
+  content: ''; position: absolute; inset: 0; background-size: 36px 36px; background-repeat: round;
+  background-image: radial-gradient(circle at 25% 25%, var(--lamp)), radial-gradient(circle at 75% 75%, var(--lamp));
+  animation: chase 0.9s steps(1) infinite;
+}
+.bulbs::after {
+  background-image: radial-gradient(circle at 75% 25%, var(--lamp)), radial-gradient(circle at 25% 75%, var(--lamp));
+  animation-direction: reverse;
+}
+@keyframes chase { 0% { opacity: 1; } 50% { opacity: 0.3; } }
 .marquee h1 { margin: 0; display: flex; flex-direction: column; line-height: 0.95; font-weight: 400; }
 .t1 {
   font: 400 clamp(46px, 13vw, 104px)/1 var(--display);
@@ -256,10 +266,26 @@ body.on-title #title, body.on-levels #levels { display: flex; }
 
 @media (max-width: 600px) {
   .tally { gap: 8px; font-size: 14px; }
-  .tally-item span { display: none; }
+  .tally-item.ball > span { display: none; }
+  .tally-item.ball::before {
+    content: ''; width: 13px; height: 13px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #f28a9b, #a3213a 55%, #4d0a16);
+  }
   .hud { gap: 6px; }
   .tip { font-size: 15px; top: calc(var(--top) + 86px); }
   .throw-btn { min-width: 132px; }
+}
+@media (max-width: 420px) {
+  .hud { gap: 5px; padding-left: calc(var(--cw) + 6px); padding-right: calc(var(--cw) + 6px); }
+  .icon-btn { width: 38px; height: 38px; }
+  .icon-btn svg { width: 19px; height: 19px; }
+  .tally-item b { font-size: 16px; }
+  .frame-label span { font-size: 12px; }
+  .frame-label strong { font-size: 16px; }
+}
+@media (max-width: 340px) {
+  .tally-item.ball, .pin-ico { display: none; }
+  .icon-btn { width: 36px; height: 36px; }
 }
 @media (max-height: 520px) {
   .hud { padding-top: calc(var(--top) + 22px); }
@@ -270,7 +296,7 @@ body.on-title #title, body.on-levels #levels { display: flex; }
 }
 @media (prefers-reduced-motion: reduce) {
   .curtain { transition: none; }
-  .bulbs { animation: none; }
+  .bulbs::before, .bulbs::after { animation: none; }
   .popup.show { animation: fade 1.7s forwards; }
   @keyframes fade { 10%, 80% { opacity: 1; } 100% { opacity: 0; } }
 }
