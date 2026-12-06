@@ -1,0 +1,13 @@
+{
+  "name": "shade-hop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "An ice cube in a sunny town: drag the sun to swing the shadows and hop from shade to shade to the cooler.",
+  "type": "module",
+  "scripts": {
+    "test": "node tools/test-rules.mjs && node tools/check-levels.mjs",
+    "levels": "node tools/build-levels.mjs 300 760",
+    "serve": "python3 -m http.server 8000"
+  },
+  "license": "UNLICENSED"
+}
