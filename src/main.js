@@ -1,11 +1,11 @@
 // Houdini Bowling: screens, input, the roll, progress and the "show me" replay.
-import { World, solve, isTop, TOP } from './logic.js';
+import { World, solve, makeView, isTopView, MIN_PITCH, TOP_PITCH, ISO_PITCH } from './logic.js';
+import { solveAimable } from './aim.js';
 import { LEVELS } from './levels.js';
 import { BallRunner } from './ball.js';
 import { Sound } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
-const mod4 = (n) => ((n % 4) + 4) % 4;
 const sound = new Sound();
 
 // ───── progress (this browser only; the game works without it) ─────
@@ -27,8 +27,8 @@ const game = {
   screen: 'home',
   screenBeforeLevels: 'home',
   index: 0, level: null, world: null, runner: null, solution: null,
-  view: 0,          // the settled view the rules read (0-3 corners, 4-7 the same turned to look straight down)
-  turn: null,       // a running camera move {y0, y1, p0, p1, t, dur, view}: yaw and pitch from, to
+  view: null,       // the view the rules read: where the camera last came to rest
+  turn: null,       // an animated camera move {y0, y1, p0, p1, t, dur}: yaw and pitch, from and to
   drag: null,
   phase: 'ready',   // ready | rolling | over | solved
   tries: 0,         // rolls on this level so far
@@ -37,12 +37,12 @@ const game = {
   demoResults: [],
 };
 
-let stage, viewYaw, viewPitch, angleDiff, ISO_PITCH, TOP_PITCH;
+let stage, angleDiff;
 
 async function boot() {
   try {
     const render = await import('./render.js');
-    ({ viewYaw, viewPitch, angleDiff, ISO_PITCH, TOP_PITCH } = render);
+    ({ angleDiff } = render);
     stage = new render.Stage($('view'));
   } catch (err) {
     console.error(err);
@@ -61,13 +61,13 @@ function loadLevel(i) {
   game.index = i;
   game.level = LEVELS[i];
   game.world = new World(game.level);
-  game.solution = solve(game.world);
+  game.solution = null; // worked out the first time "show me" is asked for
   stage.load(game.world);
   game.runner = new BallRunner(game.world, onBall);
-  game.view = game.level.view;
+  game.view = game.world.startView;
   game.turn = null;
-  stage.yaw = viewYaw(game.view);
-  stage.pitch = viewPitch(game.view);
+  stage.yaw = game.view.yaw;
+  stage.pitch = game.view.pitch;
   game.phase = 'ready';
   game.tries = 0;
   game.fails = 0;
@@ -83,8 +83,10 @@ function resetRun({ quiet = false } = {}) {
   game.runner.reset();
   stage.resetPin();
   game.phase = 'ready';
-  if (game.turn) { const tr = game.turn; stage.yaw = tr.y1; stage.pitch = tr.p1; game.view = tr.view; game.turn = null; }
-  if (game.view !== game.level.view) turnTo(game.level.view);
+  game.turn = null;
+  // the rules read the level's own view from now on; the camera just swings back to it
+  game.view = game.world.startView;
+  turnTo(game.view);
   if (!quiet) sound.click();
   showTip(game.level.tip);
   updateControls();
@@ -104,7 +106,7 @@ function rollOrStop() {
   sound.unlock();
   if (game.demo) { endDemo(); return; }
   if (game.phase === 'ready') {
-    if (game.turn) { const tr = game.turn; stage.yaw = tr.y1; stage.pitch = tr.p1; settle(tr.view); }
+    if (game.turn) { stage.yaw = game.turn.y1; stage.pitch = game.turn.p1; game.turn = null; settle(); }
     game.tries++;
     game.phase = 'rolling';
     game.runner.roll();
@@ -175,8 +177,17 @@ function demoHold() {
   return d.queue.length > 0;
 }
 
+/** The solution "show me" plays: every move with room to aim, so it can be copied by hand. */
+function demoSolution() {
+  if (!game.solution) {
+    const s = solveAimable(game.world, { minAim: 2 });
+    game.solution = s.solved ? s : solve(game.world);
+  }
+  return game.solution;
+}
+
 function queueTurns(d) {
-  const path = game.solution.path;
+  const path = demoSolution().path;
   while (path[d.idx] && path[d.idx].type === 'view') d.queue.push(path[d.idx++].view);
 }
 
@@ -218,136 +229,127 @@ function endDemo() {
   resetRun({ quiet: true });
 }
 
-// ───── turning and tilting ─────
-// The camera rests at one of eight views: four corners, each of which can tilt up to look straight
-// down. Moving between them is animated; time stands still until the camera settles.
+// ───── the camera ─────
+// The camera is free: it turns all the way round and tilts anywhere from eye level to straight
+// down. Nothing snaps: it stays wherever it is left, and the rules read exactly that view. Time
+// stands still while the camera moves.
 
-/** The view the camera is at, or headed for. */
-const pendingView = () => (game.turn ? game.turn.view : game.view);
+const clampPitch = (p) => Math.max(MIN_PITCH, Math.min(TOP_PITCH, p));
+const holds = { left: 0, right: 0, up: 0, down: 0 }; // seconds each control has been held (0: not held)
+const HOLD = { nudge: 0.03, wait: 0.22, yaw: [0.5, 2.2], pitch: [0.35, 1.4] }; // rad, s, rad/s from..to
+let wasMoving = false;
 
-/** The view has stopped moving: from now on the rules read view v. */
-function settle(v) {
-  game.turn = null;
-  const changed = v !== game.view;
+const holding = () => holds.left > 0 || holds.right > 0 || holds.up > 0 || holds.down > 0;
+function cameraMoving() {
+  return !!game.turn || !!(game.drag && game.drag.moved) || holding();
+}
+
+const sameView = (a, b) => !!a && !!b && Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) < 1e-7;
+
+/** The camera has come to rest: from now on the rules read this view. */
+function settle() {
+  const v = makeView(stage.yaw, stage.pitch);
+  const changed = !sameView(v, game.view);
   game.view = v;
   if (changed && game.screen === 'play') game.runner.onView(v);
 }
 
-function canTurn() {
-  return game.screen === 'play' && game.phase !== 'solved' && game.phase !== 'over' && !game.drag;
+function canMove() {
+  return game.screen === 'play' && game.phase !== 'solved' && game.phase !== 'over' && !game.demo;
 }
 
-/** Animate the camera to view v; the yaw ends at y1 (an angle, so the camera keeps its direction). */
-function moveTo(v, y1, dur) {
-  game.turn = { y0: stage.yaw, y1, p0: stage.pitch, p1: viewPitch(v), t: 0, dur, view: v };
+/** Animate the camera to a yaw and pitch, turning the short way round. */
+function moveTo(yaw, pitch, dur) {
+  game.turn = { y0: stage.yaw, y1: stage.yaw + angleDiff(yaw, stage.yaw), p0: stage.pitch, p1: clampPitch(pitch), t: 0, dur };
 }
 
-/** Where the yaw is headed: the running move's end, or the settled view's yaw nearest the camera. */
-const yawBase = () => (game.turn ? game.turn.y1 : stage.yaw + angleDiff(viewYaw(game.view), stage.yaw));
-
-/** Quarter turns left (-1) or right (+1). Presses during a turn add up. */
-function turn(delta, dur = 0.32) {
-  sound.whoosh();
-  const cur = pendingView();
-  moveTo((cur & TOP) | mod4(cur + delta), yawBase() + (delta * Math.PI) / 2, dur);
-}
-
-/** Tilt up to look straight down, or back down to the corner. */
-function tilt(up, dur = 0.34) {
-  const cur = pendingView();
-  const v = up ? cur | TOP : cur & 3;
-  if (v === cur) return;
-  sound.whoosh();
-  moveTo(v, yawBase(), dur);
-}
-
-function userTurn(delta) {
-  if (!canTurn() || game.demo) return;
-  sound.unlock();
-  turn(delta);
-}
-
-function userTilt(up) {
-  if (!canTurn() || game.demo) return;
-  sound.unlock();
-  tilt(up);
-}
-
-/** Move straight to view v: turning and tilting at once, never stopping on the way. */
+/** Animate the camera to view v (straight down, any yaw will do, so it keeps its own). */
 function turnTo(v) {
-  const cur = pendingView();
-  if (v === cur) return;
-  const d = mod4(v - cur);
-  const q = d === 3 ? -1 : d; // quarter turns, the short way
-  const moves = Math.abs(q) + ((v & TOP) !== (cur & TOP) ? 1 : 0);
+  const yaw = isTopView(v) ? stage.yaw : v.yaw;
+  const far = Math.abs(angleDiff(yaw, stage.yaw)) + Math.abs(v.pitch - stage.pitch);
+  if (far < 1e-6) return;
   sound.whoosh();
-  moveTo(v, yawBase() + (q * Math.PI) / 2, 0.3 + 0.17 * (moves - 1));
+  moveTo(yaw, v.pitch, 0.28 + far * 0.32);
 }
 
-/** Pitch while dragging: up to straight down, and a little give below the corner view. */
-function dragPitch(p) {
-  if (p >= TOP_PITCH) return TOP_PITCH;
-  if (p >= ISO_PITCH) return p;
-  return ISO_PITCH - 0.2 * (1 - Math.exp(-(ISO_PITCH - p) / 0.2));
+/** Buttons and keys move the camera while held: a tap nudges it, holding it keeps it going. */
+const HOLD_BUTTON = { left: 'btn-left', right: 'btn-right', up: 'btn-up', down: 'btn-down' };
+function startHold(key) {
+  if (!canMove() || holds[key] > 0) return;
+  sound.unlock();
+  if (!holding()) sound.whoosh();
+  game.turn = null;
+  holds[key] = 1e-6;
+  $(HOLD_BUTTON[key]).classList.add('pressed');
+  nudge(key, HOLD.nudge);
+}
+function stopHold(key) { holds[key] = 0; $(HOLD_BUTTON[key]).classList.remove('pressed'); }
+function stopAllHolds() { for (const k in holds) stopHold(k); }
+
+function nudge(key, a) {
+  if (key === 'left') stage.yaw -= a;
+  else if (key === 'right') stage.yaw += a;
+  else if (key === 'up') stage.pitch = clampPitch(stage.pitch + a);
+  else stage.pitch = clampPitch(stage.pitch - a);
+}
+
+function applyHolds(dt) {
+  if (!canMove()) { stopAllHolds(); return; }
+  for (const key of Object.keys(holds)) {
+    if (holds[key] <= 0) continue;
+    holds[key] += dt;
+    const t = holds[key] - HOLD.wait;
+    if (t <= 0) continue;
+    const [v0, v1] = key === 'left' || key === 'right' ? HOLD.yaw : HOLD.pitch;
+    nudge(key, Math.min(v1, v0 + (v1 - v0) * t) * dt);
+  }
 }
 
 function bindDrag() {
   const cv = $('view');
-  const per = () => Math.min(280, Math.max(160, window.innerWidth * 0.32)); // px per quarter turn
+  const per = () => Math.min(340, Math.max(220, window.innerWidth * 0.45)); // px per quarter turn
   cv.addEventListener('pointerdown', (e) => {
-    if (!canTurn() || game.demo) return;
+    if (!canMove()) return;
     sound.unlock();
-    game.drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, yaw0: stage.yaw, pitch0: stage.pitch, moved: false, lx: e.clientX, ly: e.clientY, lt: performance.now(), vx: 0, vy: 0 };
+    game.drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, yaw0: stage.yaw, pitch0: stage.pitch, moved: false };
     cv.setPointerCapture(e.pointerId);
   });
   cv.addEventListener('pointermove', (e) => {
     const d = game.drag;
     if (!d || d.id !== e.pointerId) return;
-    if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > 6) {
+    if (!d.moved && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > 4) {
       d.moved = true;
-      // grabbing the world mid-move takes over from the move (the view has not settled yet)
-      game.turn = null;
+      game.turn = null; // grabbing the world mid-move takes over from the move
       Object.assign(d, { yaw0: stage.yaw, pitch0: stage.pitch, x0: e.clientX, y0: e.clientY });
       cv.classList.add('dragging');
     }
     if (!d.moved) return;
-    const now = performance.now();
-    const ddt = Math.max(1, now - d.lt);
     const k = Math.PI / 2 / per(); // radians per px, the same both ways
-    d.vx = d.vx * 0.6 + ((e.clientX - d.lx) / ddt) * 1000 * k * 0.4; // rad/s
-    d.vy = d.vy * 0.6 + ((e.clientY - d.ly) / ddt) * 1000 * k * 0.4;
-    d.lx = e.clientX; d.ly = e.clientY; d.lt = now;
     stage.yaw = d.yaw0 + (e.clientX - d.x0) * k;
     // dragging down pulls the near side of the world down, so the camera rises over it
-    stage.pitch = dragPitch(d.pitch0 + (e.clientY - d.y0) * k);
+    stage.pitch = clampPitch(d.pitch0 + (e.clientY - d.y0) * k);
   });
   const release = (e) => {
     const d = game.drag;
     if (!d || d.id !== e.pointerId) return;
     game.drag = null;
     cv.classList.remove('dragging');
-    if (!d.moved) return;
-    // snap to the nearest view, nudged by the flick
-    const aimYaw = stage.yaw + Math.max(-0.9, Math.min(0.9, d.vx * 0.12));
-    const aimPitch = stage.pitch + Math.max(-0.5, Math.min(0.5, d.vy * 0.12));
-    let corner = 0, bestD = Infinity;
-    for (let v = 0; v < 4; v++) { const dd = Math.abs(angleDiff(aimYaw, viewYaw(v))); if (dd < bestD) { bestD = dd; corner = v; } }
-    const v = corner | (aimPitch > (ISO_PITCH + TOP_PITCH) / 2 ? TOP : 0);
-    if (v !== game.view) sound.whoosh();
-    moveTo(v, stage.yaw + angleDiff(viewYaw(v), stage.yaw), 0.24);
   };
   cv.addEventListener('pointerup', release);
   cv.addEventListener('pointercancel', release);
 }
 
-/** The tilt buttons show where the camera is: only the way it can still go is enabled. */
-let shownTop = null;
-function syncTilt() {
-  const top = isTop(pendingView());
-  if (top === shownTop) return;
-  shownTop = top;
-  $('btn-up').disabled = top;
-  $('btn-down').disabled = !top;
+/** Dim the tilt buttons at the ends of their travel: straight down, and eye level. */
+let shownLimits = '';
+function syncLimits() {
+  const lim = `${stage.pitch >= TOP_PITCH - 1e-4}|${stage.pitch <= MIN_PITCH + 1e-4}`;
+  if (lim === shownLimits) return;
+  shownLimits = lim;
+  const [top, bottom] = lim.split('|').map((x) => x === 'true');
+  $('btn-up').classList.toggle('limit', top);
+  $('btn-down').classList.toggle('limit', bottom);
+  $('btn-up').setAttribute('aria-disabled', String(top));
+  $('btn-down').setAttribute('aria-disabled', String(bottom));
 }
 
 // ───── the frame loop ─────
@@ -355,23 +357,26 @@ let last = performance.now();
 function loop(now) {
   const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
   last = now;
-  let frozen = !!(game.drag && game.drag.moved);
   if (game.turn) {
-    frozen = true;
     const tr = game.turn;
     tr.t += dt / tr.dur;
     const k = Math.min(1, tr.t);
     const e = k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
     stage.yaw = tr.y0 + (tr.y1 - tr.y0) * e;
     stage.pitch = tr.p0 + (tr.p1 - tr.p0) * e;
-    if (k >= 1) { stage.yaw = tr.y1; stage.pitch = tr.p1; settle(tr.view); }
+    if (k >= 1) { stage.yaw = tr.y1; stage.pitch = tr.p1; game.turn = null; }
   }
+  if (holding()) applyHolds(dt);
+  // time stands still while the camera moves; when it comes to rest, the rules read the new view
+  const frozen = cameraMoving();
+  if (wasMoving && !frozen && game.screen === 'play') settle();
+  wasMoving = frozen;
   if (game.screen === 'home' && !game.turn) {
     // the home screen spins the world slowly, from the side
     stage.yaw += dt * 0.16;
     stage.pitch += (ISO_PITCH - stage.pitch) * Math.min(1, dt * 3);
   }
-  syncTilt();
+  syncLimits();
   const r = game.runner;
   if (r) {
     if (game.demo && game.screen === 'play') driveDemo(dt);
@@ -403,8 +408,8 @@ function play(i, { force = false } = {}) {
   if (i !== game.index || game.phase === 'solved') loadLevel(i);
   else if (game.phase !== 'ready') resetRun({ quiet: true });
   // the home screen spins the world slowly; swing back to the view the rules are reading
-  if (!game.turn && (Math.abs(angleDiff(stage.yaw, viewYaw(game.view))) > 1e-4 || Math.abs(stage.pitch - viewPitch(game.view)) > 1e-4)) {
-    moveTo(game.view, stage.yaw + angleDiff(viewYaw(game.view), stage.yaw), 0.45);
+  if (!game.turn && (Math.abs(angleDiff(stage.yaw, game.view.yaw)) > 1e-4 || Math.abs(stage.pitch - game.view.pitch) > 1e-4)) {
+    moveTo(game.view.yaw, game.view.pitch, 0.45);
   }
   progress.last = i;
   save();
@@ -497,10 +502,15 @@ function bindUi() {
     play(Number(b.dataset.i));
   });
   tap('btn-roll', rollOrStop);
-  tap('btn-left', () => userTurn(-1));
-  tap('btn-right', () => userTurn(1));
-  tap('btn-up', () => userTilt(true));
-  tap('btn-down', () => userTilt(false));
+  // camera buttons move it while held; from the keyboard (Enter or Space on a button) they nudge it
+  for (const [id, key] of [['btn-left', 'left'], ['btn-right', 'right'], ['btn-up', 'up'], ['btn-down', 'down']]) {
+    const el = $(id);
+    el.addEventListener('pointerdown', (e) => { e.preventDefault(); startHold(key); });
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(ev, () => stopHold(key));
+    el.addEventListener('click', (e) => { if (e.detail === 0 && canMove()) { sound.unlock(); game.turn = null; nudge(key, HOLD.nudge * 2); wasMoving = true; } });
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+  window.addEventListener('blur', stopAllHolds);
   tap('btn-reset', () => { if (!game.demo && game.phase !== 'solved') resetRun(); });
   tap('btn-hint', startDemo);
   const snd = $('btn-sound');
@@ -514,16 +524,18 @@ function bindUi() {
   tap('btn-replay', () => { closeSolved(); loadLevel(game.index); });
   tap('btn-solved-levels', () => { game.screenBeforeLevels = 'home'; showScreen('levels'); });
   window.addEventListener('resize', onResize);
+  window.addEventListener('keyup', (e) => {
+    const camKey = { arrowleft: 'left', a: 'left', arrowright: 'right', d: 'right', arrowup: 'up', w: 'up', arrowdown: 'down', s: 'down' }[e.key.toLowerCase()];
+    if (camKey) stopHold(camKey);
+  });
   window.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const k = e.key.toLowerCase();
     if ($('solved').classList.contains('open')) { if (k === 'enter') { e.preventDefault(); $('btn-next').click(); } return; }
     if (game.screen === 'levels') { if (k === 'escape') $('btn-levels-back').click(); return; }
     if (game.screen === 'home') { if (k === 'enter' || k === ' ') { e.preventDefault(); $('btn-start').click(); } return; }
-    if (k === 'arrowleft' || k === 'a') { e.preventDefault(); userTurn(-1); press('btn-left'); }
-    else if (k === 'arrowright' || k === 'd') { e.preventDefault(); userTurn(1); press('btn-right'); }
-    else if (k === 'arrowup' || k === 'w') { e.preventDefault(); userTilt(true); press('btn-up'); }
-    else if (k === 'arrowdown' || k === 's') { e.preventDefault(); userTilt(false); press('btn-down'); }
+    const camKey = { arrowleft: 'left', a: 'left', arrowright: 'right', d: 'right', arrowup: 'up', w: 'up', arrowdown: 'down', s: 'down' }[k];
+    if (camKey) { e.preventDefault(); if (!e.repeat) startHold(camKey); }
     else if (k === ' ' || (k === 'enter' && e.target.tagName !== 'BUTTON')) { e.preventDefault(); rollOrStop(); press('btn-roll'); }
     else if (k === 'r') $('btn-reset').click();
     else if (k === 'h') startDemo();
@@ -535,16 +547,18 @@ function bindUi() {
 window.__hb = {
   get state() {
     return {
-      screen: game.screen, index: game.index, phase: game.phase, view: game.view, top: isTop(game.view), tries: game.tries,
-      demo: !!game.demo, turning: !!game.turn, ball: game.runner && game.runner.phase, demoResults: game.demoResults,
+      screen: game.screen, index: game.index, phase: game.phase, tries: game.tries,
+      view: game.view && { yaw: game.view.yaw, pitch: game.view.pitch }, top: !!game.view && isTopView(game.view),
+      demo: !!game.demo, turning: !!game.turn, ball: game.runner && game.runner.phase, pos: game.runner && { ...game.runner.pos },
+      demoResults: game.demoResults,
     };
   },
   levels: LEVELS.length,
   play: (i, force = true) => play(i, { force }),
   demo: () => startDemo(),
-  turn: (d) => userTurn(d),
-  tilt: (up) => userTilt(up),
-  get camera() { return { yaw: stage.yaw, pitch: stage.pitch }; },
+  /** Move the camera to a yaw and pitch (radians), the way the "show me" replay does. */
+  aim: (yaw, pitch) => { if (canMove()) turnTo(makeView(yaw, pitch)); },
+  get camera() { return { yaw: stage.yaw, pitch: stage.pitch, moving: cameraMoving() }; },
   roll: () => rollOrStop(),
 };
 

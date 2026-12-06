@@ -15,18 +15,24 @@
 //                     from straight above, where heights don't show, joins the two
 //   { rise: k }       a platform floats k (2 or more) units straight above this tile: seen from above
 //                     it covers the ball, and the route continues on it
+//   { jump: [a, u, s] }  the next platform starts a tiles past the next one, u units up and s to the
+//                     side (s > 0: the next direction round, +x -> +z -> -x -> -z); some angle has
+//                     to join them
+//   { pad: [a, u, s] }   a platform a tiles ahead, u (1 or more) up and s to the side: from some angle it
+//                     covers the ball's tile and picks the ball up; the route continues on it
 //   { pin: true }     the pin stands on this tile
 //   { at: [x,y,z] }   carry on from another tile; { dir: '+x' } faces another way (no blocks)
 //   { fork: [...] }   a side route (usually a decoy), laid out with the same steps
 //
-// tools/check-levels.mjs solves every level and checks that each one can be solved, that it needs
-// the view to be turned, and that the view from above is needed where a level says so (needsTop)
-// and is no shortcut anywhere else.
+// tools/check-levels.mjs solves every level and checks that each one can be solved with room to aim
+// every move, that no angle gives a shortcut, that the camera has to move, that it takes the number
+// of moves it says (moves), and that the view from above is needed where a level says so (needsTop).
+// Levels 11 and 13-20 were picked from generated layouts that pass those checks.
 import { VIEWS, DIRS, dirIndex, DIR_NAMES } from './logic.js';
 
 const flip = (d) => DIR_NAMES[(dirIndex(d) + 2) % 4];
 
-function build(meta, fn) {
+export function build(meta, fn) {
   const cells = new Map();
   const lvl = { ...meta, blocks: [], start: null, pin: null };
   const L = {
@@ -75,6 +81,16 @@ function build(meta, fn) {
           if (k <= 0) throw new Error(`${meta.name}: a lift must come toward the camera (k > 0)`);
           x += k * sx; y += k; z += k * sz;
           L.block(x, y, z);
+        } else if ('jump' in s) {
+          const [a, u, side] = s.jump, [px, pz] = DIRS[(dirIndex(d) + 1) % 4];
+          if (!a && !u && !side) throw new Error(`${meta.name}: a jump of [0, 0, 0] is just the next tile`);
+          x += dx * (1 + a) + px * side; y += u; z += dz * (1 + a) + pz * side;
+          L.block(x, y, z);
+        } else if ('pad' in s) {
+          const [a, u, side] = s.pad, [px, pz] = DIRS[(dirIndex(d) + 1) % 4];
+          if (!(u >= 1)) throw new Error(`${meta.name}: a pad must float at least 1 unit up`);
+          x += dx * a + px * side; y += u; z += dz * a + pz * side;
+          L.block(x, y, z);
         } else if ('climb' in s) {
           // one unit up would be a real wall; two or more is a separate platform
           if (!(s.climb >= 2)) throw new Error(`${meta.name}: a climb must go at least 2 units up`);
@@ -109,7 +125,7 @@ export const LEVELS = [];
 const add = (meta, fn) => LEVELS.push(build(meta, fn));
 
 add({
-  id: 'first-roll', name: 'First roll', view: 0, turnOptional: true,
+  id: 'first-roll', name: 'First roll', view: 0, moves: 0, turnOptional: true,
   tip: 'Tap play to roll the ball to the pin.',
   after: 'Those were two separate platforms. From here they only looked connected.',
 }, (L) => {
@@ -117,28 +133,28 @@ add({
 });
 
 add({
-  id: 'turn', name: 'Turn', view: 1,
+  id: 'turn', name: 'Turn', view: 1, moves: 1,
   tip: 'Drag to turn the world. When the path looks connected, it is connected.',
 }, (L) => {
   L.path([0, 0, 0], '+x', [2, { gap: 0, k: 2 }, 2, { pin: true }]);
 });
 
 add({
-  id: 'down', name: 'Down', view: 0,
+  id: 'down', name: 'Down', view: 0, moves: 1,
   tip: 'A lower platform works too, as long as it looks connected.',
 }, (L) => {
   L.path([0, 2, 0], '+x', [2, { gap: 1, k: -2 }, 2, { pin: true }]);
 });
 
 add({
-  id: 'mid-roll', name: 'Mid-roll', view: 3,
+  id: 'mid-roll', name: 'Mid-roll', view: 3, moves: 2,
   tip: 'You can turn while the ball rolls. Time waits while you turn.',
 }, (L) => {
   L.path([0, 0, 0], '+x', [2, { gap: 0, k: 1 }, 1, { gap: 1, k: -1 }, 2, { pin: true }]);
 });
 
 add({
-  id: 'drop', name: 'Drop', view: 0,
+  id: 'drop', name: 'Drop', view: 0, moves: 1,
   tip: 'When nothing looks connected, the ball drops straight down.',
 }, (L) => {
   // the view the second gap needs would send the ball onto a dead end at the first one
@@ -146,109 +162,103 @@ add({
 });
 
 add({
-  id: 'bounce', name: 'Bounce', view: 1,
+  id: 'bounce', name: 'Bounce', view: 1, moves: 1,
   tip: 'Walls bounce the ball back.',
 }, (L) => {
   L.path([2, 0, 0], '+x', [2, { wall: 1 }, 4, { gap: 0, k: -1 }, 1, { pin: true }]);
 });
 
 add({
-  id: 'fake-wall', name: 'Fake wall', view: 1,
+  id: 'fake-wall', name: 'Fake wall', view: 1, moves: 2,
   tip: 'A block that looks like it stands in the way is in the way.',
 }, (L) => {
   L.path([2, 0, 0], '-x', [2, { vwall: 0, k: -2 }, 2, { gap: 1, k: -1 }, 1, { pin: true }]);
 });
 
 add({
-  id: 'pick-up', name: 'Pick-up', view: 1,
+  id: 'pick-up', name: 'Pick-up', view: 1, moves: 1,
   tip: 'A platform that passes in front of the ball picks it up.',
 }, (L) => {
   L.path([0, 0, 0], '+x', [1, { fork: [1] }, { lift: 0, k: 2 }, 3, { pin: true }]);
 });
 
 add({
-  id: 'before-you-roll', name: 'Before you roll', view: 0,
+  id: 'before-you-roll', name: 'Before you roll', view: 0, moves: 1,
   tip: 'Turning the world can move the ball, even before it rolls.',
 }, (L) => {
   L.path([0, 0, 0], '+x', [{ lift: 3, k: 1 }, 3, { pin: true }]);
 });
 
 add({
-  id: 'from-above', name: 'From above', view: 1, needsTop: true,
+  id: 'from-above', name: 'From above', view: 1, moves: 1,
   tip: 'Drag up or down to tilt. From straight above, heights don\'t show.',
-  after: 'From above, those two platforms touched. From the side they were three floors apart.',
+  after: 'Those two platforms were three floors apart.',
 }, (L) => {
   L.path([0, 0, 0], '+x', [2, { climb: 3 }, 2, { pin: true }]);
 });
 
 add({
-  id: 'overhead', name: 'Overhead', view: 1, needsTop: true,
-  tip: 'Seen from above, a platform overhead covers the ball and picks it up.',
+  id: 'overhead-2', name: 'Overhead', view: 3, needsTop: true, moves: 2,
+  tip: 'From straight above, a platform overhead covers the ball and picks it up.',
 }, (L) => {
-  L.path([0, 0, 0], '+x', [1, { gap: 0, k: 1 }, 1, { rise: 3 }, 2, { pin: true }]);
+  L.path([0, 0, 0], '+x', [2, { jump: [1, 0, 0] }, 2, 0, { wall: 1 }, 1, { fork: [{ jump: [0, 2, 0] }, 1] }, { jump: [2, 0, -2] }, 1, { pin: true }]);
 });
 
 add({
-  id: 'up-and-back', name: 'Up and back', view: 1,
+  id: 'up-and-back', name: 'Up and back', view: 1, moves: 2,
   tip: 'Some paths only work on the way back.',
 }, (L) => {
   L.path([0, 0, 0], '+x', [2, { gap: 0, k: 1 }, 1, { wall: 1 }, 1, { gap: 3, k: -1 }, 2, { pin: true }]);
 });
 
 add({
-  id: 'hold-the-wall', name: 'Hold the wall', view: 0,
-  tip: 'Turn too early and the ball goes the wrong way.',
+  id: 'hold-the-wall-2', name: 'Hold the wall', view: 3, moves: 2,
+  tip: 'Keep the wall up until the ball has bounced off it.',
 }, (L) => {
-  L.path([2, 0, 0], '-x', [2, { vwall: 3, k: -2 }]);
-  // seen from view 1 this platform covers the tile the ball starts on, two units nearer
-  L.path([0, 2, 2], '+x', [1, { pin: true }], { start: false });
+  L.path([0, 0, 0], '+x', [1, { vwall: 1, k: -1 }, 2, { rise: 2 }, 1, { drop: 2 }, 1, { pin: true }]);
 });
 
 add({
-  id: 'stairs', name: 'Stairs', view: 0,
-  tip: 'Down, down, down.',
+  id: 'down-and-up', name: 'Down and up', view: 2, moves: 2,
 }, (L) => {
-  L.path([0, 4, 0], '+x', [1, { gap: 1, k: -1 }, 1, { gap: 2, k: -1 }, 1, { gap: 1, k: -1 }, 1, { gap: 2, k: -1 }, 1, { pin: true }]);
+  L.path([0, 0, 0], '+x', [2, { fork: [{ jump: [1, -1, -2] }, 0] }, { jump: [1, -2, -2] }, 1, { pad: [-1, 2, 2] }, 1, { pin: true }]);
 });
 
 add({
-  id: 'under-the-bridge', name: 'Under the bridge', view: 0,
+  id: 'stairs-2', name: 'Stairs', view: 3, moves: 3,
+  tip: 'Up one, then all the way down.',
 }, (L) => {
-  L.path([0, 2, 0], '+x', [1, { fork: [{ gap: 0, k: 1 }] }, { drop: 2 }, 1, { lift: 0, k: 2 }, 2, { pin: true }]);
+  L.path([0, 0, 0], '+x', [1, { pad: [1, 1, 0] }, 2, { jump: [1, -2, 0] }, 1, { jump: [0, -3, -1] }, 1, { pin: true }]);
 });
 
 add({
-  id: 'stepping-stones', name: 'Stepping stones', view: 2, needsTop: true,
+  id: 'roof-garden', name: 'Roof garden', view: 3, moves: 3,
 }, (L) => {
-  L.path([0, 0, 0], '+x', [1, { climb: 2 }, { climb: 2 }, 1, { gap: 2, k: -2 }, 2, { pin: true }]);
+  L.path([0, 0, 0], '+x', [1, { vwall: 2, k: -1 }, 1, { jump: [1, -2, 2] }, 1, { rise: 2 }, 1, { pin: true }]);
 });
 
 add({
-  id: 'elevator', name: 'Elevator', view: 1,
+  id: 'elevator-2', name: 'Elevator', view: 0, moves: 3,
 }, (L) => {
-  L.path([0, 0, 0], '+x', [1, { lift: 3, k: 1 }, 1, { lift: 0, k: 1 }, 2, { pin: true }]);
+  L.path([0, 0, 0], '+x', [1, { pad: [-1, 1, -2] }, 1, { vwall: 2, k: 1 }, 2, { drop: 3 }, 2, { rise: 2 }, { fork: [{ jump: [0, 1, 2] }, 0] }, 1, { pin: true }]);
 });
 
 add({
-  id: 'switchback', name: 'Switchback', view: 1,
+  id: 'switchback-2', name: 'Switchback', view: 0, moves: 3,
 }, (L) => {
-  L.path([0, 0, 0], '+x', [
-    2, { gap: 0, k: 1 }, 1, { wall: 1 }, 1, { gap: 3, k: -2 }, 2, { wall: 1 }, 2, { lift: 1, k: 2 }, 1, { pin: true },
-  ]);
+  L.path([0, 0, 0], '+x', [2, { jump: [1, 2, 0] }, 1, 0, { wall: 1 }, 1, { jump: [0, -2, -1] }, 1, { vwall: 3, k: -2 }, 3, { pin: true }]);
 });
 
 add({
-  id: 'long-way-round', name: 'Long way round', view: 1,
+  id: 'hopscotch', name: 'Hopscotch', view: 3, moves: 3,
 }, (L) => {
-  L.path([0, 0, 0], '+x', [
-    1, { gap: 0, k: 1 }, 1, { vwall: 1, k: -2 }, 1, { gap: 0, k: -1 }, 1, { fork: [{ gap: 3, k: -1 }, 1] }, { gap: 0, k: -1 }, 1, { pin: true },
-  ]);
+  L.path([0, 0, 0], '+x', [1, { jump: [0, -1, -1] }, 1, { jump: [0, 1, 0] }, 1, { jump: [0, -1, -2] }, 2, { pin: true }]);
 });
 
 add({
-  id: 'rooftops', name: 'Rooftops', view: 0, needsTop: true,
+  id: 'rooftops-2', name: 'Rooftops', view: 0, moves: 4,
 }, (L) => {
-  L.path([0, 0, 0], '+x', [1, { climb: 3 }, 1, { vwall: 1, k: -2 }, 1, { gap: 0, k: -2 }, 1, { pin: true }]);
+  L.path([0, 0, 0], '+x', [1, { jump: [2, -2, -1] }, 1, { vwall: 2, k: 2 }, 3, { climb: 2 }, 1, { jump: [1, -2, 1] }, 1, { pin: true }]);
 });
 
 export default LEVELS;

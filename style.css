@@ -288,9 +288,10 @@ body:not(.screen-home) .home { opacity: 0; visibility: hidden; transition: opaci
   background: rgba(251, 250, 248, 0.6);
   transition: transform 0.12s ease, background 0.15s ease;
 }
+.turn { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .turn:hover { background: rgba(251, 250, 248, 0.95); }
 .turn:active, .turn.pressed { transform: scale(0.92); }
-.turn:disabled { opacity: 0.3; cursor: default; }
+.turn:disabled, .turn.limit { opacity: 0.3; cursor: default; }
 .tilt { width: 46px; height: 46px; }
 .tilt svg { width: 22px; height: 22px; }
 

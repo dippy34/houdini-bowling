@@ -1,25 +1,30 @@
 // Drives the real-time BallRunner (fixed time steps, no rendering) and checks that it agrees with
 // the rules the solver uses:
-//   1. every level's solution, replayed through the runner the way the in-game hint plays it,
-//      reaches the pin;
-//   2. rolling without ever turning does not reach the pin (unless a level says turning is optional);
-//   3. random players, who turn and tilt at random checkpoints, see exactly what a step-by-step
-//      reference model (written straight from the solver's transitions) predicts;
-//   4. a person can keep up: the ball does not wait for anyone, so for each move of the solution
-//      this finds how long the window is in which making it still reaches the pin (the other
-//      moves made on time). Every window must be at least MIN_WINDOW seconds.
+//   1. every level's "show me" solution (every move aimable within ±2°), replayed through the runner
+//      the way the in-game replay plays it, reaches the pin;
+//   2. rolling without ever moving the camera does not reach the pin (unless a level says moving is
+//      optional);
+//   3. random players, who move the camera to random views at random checkpoints (half of them views
+//      where something lines up, half anywhere at all), see exactly what a step-by-step reference
+//      model (written straight from the solver's transitions) predicts;
+//   4. a person can keep up: the ball doesn't wait for anyone (time only stops while the camera
+//      moves), so for each move of the solution this finds how long the window is in which starting
+//      that move still reaches the pin (the other moves made on time). Every window must be at least
+//      MIN_WINDOW seconds.
 // Run: node tools/simulate.mjs
-import { World, solve, VIEW_COUNT } from '../src/logic.js';
+import { World, solve, makeView } from '../src/logic.js';
+import { solveAimable } from '../src/aim.js';
 import { BallRunner } from '../src/ball.js';
 import { LEVELS } from '../src/levels.js';
 
 const DT = 1 / 60;
 const MIN_WINDOW = 0.4; // seconds
+const D = Math.PI / 180;
 let failures = 0;
 
 /**
  * Rolls the ball. At the start and at every checkpoint, `policy(checkpoint, runner, view)` returns
- * the views to turn to, in order (turning is instant here: time stands still while the view turns).
+ * the views to move the camera to, in order (moving is instant here: time stands still meanwhile).
  */
 function run(world, startView, policy, onEvent = () => {}) {
   let view = startView, end = null, t = 0;
@@ -27,7 +32,7 @@ function run(world, startView, policy, onEvent = () => {}) {
     if (type === 'end') end = data.reason;
     onEvent(type, data, runner);
   });
-  const turn = (cp) => {
+  const move = (cp) => {
     for (const nv of policy(cp, runner, view) || []) {
       if (nv === view) continue;
       view = nv;
@@ -35,12 +40,12 @@ function run(world, startView, policy, onEvent = () => {}) {
     }
   };
   runner.hold = () => true;
-  turn('start');
+  move('start');
   runner.roll();
   while (!end && t < 300) {
     runner.update(DT, view);
     t += DT;
-    if (runner.held) { turn(runner.lastCheckpoint); runner.release(); }
+    if (runner.held) { move(runner.lastCheckpoint); runner.release(); }
   }
   return { end, t, runner };
 }
@@ -62,8 +67,8 @@ function moveGroups(sol) {
  * Plays the solution with every group of moves made right at its checkpoint, except group `free`,
  * which is made at clock time T (T < 0: before rolling). Returns whether the pin was reached.
  */
-function playTimed(world, startView, groups, free, T, onCheckpoint) {
-  let view = startView, end = null, t = 0, cps = 0, freeDone = free < 0;
+function playTimed(world, groups, free, T, onCheckpoint) {
+  let view = world.startView, end = null, t = 0, cps = 0, freeDone = free < 0;
   const runner = new BallRunner(world, (type, data) => { if (type === 'end') end = data.reason; });
   const apply = (views) => { for (const nv of views) if (nv !== view) { view = nv; runner.onView(view); } };
   const dueAt = (n) => groups.filter((g, i) => i !== free && g.cp === n).flatMap((g) => g.views);
@@ -81,18 +86,18 @@ function playTimed(world, startView, groups, free, T, onCheckpoint) {
 }
 
 /** The shortest window, in seconds, in which one of the solution's moves can be made (Infinity: none is timed). */
-function tightestWindow(world, startView, sol) {
+function tightestWindow(world, sol) {
   const groups = moveGroups(sol);
   const at = new Map();
-  playTimed(world, startView, groups, -1, 0, (c, t) => { if (!at.has(c)) at.set(c, t); });
+  playTimed(world, groups, -1, 0, (c, t) => { if (!at.has(c)) at.set(c, t); });
   let tightest = Infinity;
   groups.forEach((g, i) => {
     if (g.cp === 0) return; // made before rolling: no hurry
     const nominal = at.get(g.cp);
     const Ts = [-1];
     for (let T = 0; T < nominal + 3; T += DT) Ts.push(T);
-    const works = Ts.map((T) => playTimed(world, startView, groups, i, T));
-    let k = Ts.findIndex((T) => T >= nominal - 1e-9);
+    const works = Ts.map((T) => playTimed(world, groups, i, T));
+    const k = Ts.findIndex((T) => T >= nominal - 1e-9);
     if (k < 0 || !works[k]) { tightest = 0; return; }
     let a = k, b = k;
     while (a > 0 && works[a - 1]) a--;
@@ -126,10 +131,12 @@ LEVELS.forEach((lvl, n) => {
   const world = new World(lvl);
   const problems = [];
 
-  // 1. the solution, replayed the way the hint replays it
-  const sol = solve(world);
+  // 1. the solution, replayed the way "show me" replays it
+  const aimable = solveAimable(world, { minAim: 2 });
+  const sol = aimable.solved ? aimable : solve(world);
+  if (!aimable.solved) problems.push('no solution with room to aim');
   let idx = 0;
-  const solRun = run(world, lvl.view, (cp) => {
+  const solRun = run(world, world.startView, (cp) => {
     if (cp !== 'start') idx++; // the runner has just taken the 'mid' or 'edge' step the solver took
     const views = [];
     while (sol.path[idx] && sol.path[idx].type === 'view') views.push(sol.path[idx++].view);
@@ -137,20 +144,21 @@ LEVELS.forEach((lvl, n) => {
   });
   if (solRun.end !== 'goal') problems.push(`the solution ended "${solRun.end}"`);
 
-  // 2. never turning
-  const still = run(world, lvl.view, () => []);
-  if (still.end === 'goal' && !lvl.turnOptional) problems.push('reached the pin without turning');
-  if (lvl.turnOptional && still.end !== 'goal') problems.push(`the no-turn run ended "${still.end}"`);
+  // 2. never moving the camera
+  const still = run(world, world.startView, () => []);
+  if (still.end === 'goal' && !lvl.turnOptional) problems.push('reached the pin without moving the camera');
+  if (lvl.turnOptional && still.end !== 'goal') problems.push(`the run without moving ended "${still.end}"`);
 
   // 3. random players against the reference model
   let seed = 12345 + n * 7919;
-  const rand = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const rand = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const cand = world.candidates().views;
   const ends = {};
   for (let trial = 0; trial < 400 && !problems.length; trial++) {
-    let ref = { b: world.start.block, d: world.start.dir, h: 0, v: lvl.view };
+    let ref = { b: world.start.block, d: world.start.dir, h: 0, v: world.startView };
     let mismatch = null;
     const same = (runner) => runner.block === ref.b && runner.dir === ref.d && runner.half === ref.h;
-    const r = run(world, lvl.view, (cp, runner) => {
+    const r = run(world, world.startView, (cp, runner) => {
       if (mismatch) return [];
       if (cp !== 'start') {
         ref = refStep(world, ref, 'auto');
@@ -158,7 +166,7 @@ LEVELS.forEach((lvl, n) => {
       }
       const views = [];
       while (!ref.won && rand() < 0.3) {
-        const nv = (ref.v + 1 + Math.floor(rand() * (VIEW_COUNT - 1))) % VIEW_COUNT; // any other view, tilted or not
+        const nv = rand() < 0.5 ? cand[Math.floor(rand() * cand.length)] : makeView((rand() * 360 - 180) * D, rand() * 90 * D);
         ref = refStep(world, ref, { view: nv });
         views.push(nv);
       }
@@ -175,14 +183,14 @@ LEVELS.forEach((lvl, n) => {
   }
 
   // 4. timing
-  const window = tightestWindow(world, lvl.view, sol);
-  if (window < MIN_WINDOW) problems.push(`a move of the solution has to be made within ${window.toFixed(2)}s`);
+  const window = tightestWindow(world, sol);
+  if (window < MIN_WINDOW) problems.push(`a move of the solution has to be started within ${window.toFixed(2)}s`);
 
   if (problems.length) failures++;
-  const turns = sol.path.filter((a) => a.type === 'view').length;
+  const moves = sol.path.filter((a) => a.type === 'view').length;
   const tally = Object.entries(ends).map(([k, v]) => `${k} ${v}`).join(', ');
-  console.log(`${problems.length ? '✗' : '✓'} ${name} solution ${solRun.t.toFixed(1)}s (${turns} view changes, tightest window ${window === Infinity ? 'none' : window.toFixed(2) + 's'}),` +
-    ` never turning → ${still.end}; random runs: ${tally}` + (problems.length ? '\n    ' + problems.join('\n    ') : ''));
+  console.log(`${problems.length ? '✗' : '✓'} ${name} solution ${solRun.t.toFixed(1)}s (${moves} camera moves, tightest window ${window === Infinity ? 'none' : window.toFixed(2) + 's'}),` +
+    ` never moving → ${still.end}; random runs: ${tally}` + (problems.length ? '\n    ' + problems.join('\n    ') : ''));
 });
 
 console.log(failures ? `${failures} level(s) disagree` : 'the runner and the rules agree on every level');

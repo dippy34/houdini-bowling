@@ -1,15 +1,11 @@
-// The stage: an orthographic camera at one of four corners, or tilted up to look straight down;
-// flat three-tone blocks, the ball and the pin. Everything is drawn with a few tiny shaders so the
+// The stage: an orthographic camera that turns all the way round and tilts anywhere from eye level
+// to straight down; flat three-tone blocks, the ball and the pin. Everything is drawn with a few tiny shaders so the
 // look stays flat and exact: an illusion only works if a far tile and a near tile are the same
 // colour on screen.
 import * as THREE from 'three';
-import { DIRS, VIEWS, isTop } from './logic.js';
+import { DIRS, ISO_PITCH, cornerYaw } from './logic.js';
 import { BALL_R } from './ball.js';
 
-export const ISO_PITCH = Math.asin(1 / Math.sqrt(3)); // true isometric: the camera looks along -(sx, 1, sz)
-export const TOP_PITCH = Math.PI / 2;                  // straight down
-export const viewYaw = (v) => Math.atan2(VIEWS[v & 3].sz, VIEWS[v & 3].sx);
-export const viewPitch = (v) => (isTop(v) ? TOP_PITCH : ISO_PITCH);
 /** Signed smallest difference between two angles. */
 export const angleDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
@@ -94,7 +90,7 @@ export class Stage {
     this.renderer = renderer;
     this.scene = new THREE.Scene();
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 500);
-    this.yaw = viewYaw(0);
+    this.yaw = cornerYaw(0);
     this.pitch = ISO_PITCH;
     this.center = new THREE.Vector3();
     this.corners = [];
